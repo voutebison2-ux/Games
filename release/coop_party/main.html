@@ -504,6 +504,7 @@
   let accountError = "";
   let activeLobby = null;
   let snakeLoop = null;
+  let activeGameUrl = "";
 
   let updateRequired = false;
   let versionInfo = { local: "1.0.0", remote: "1.0.0" };
@@ -567,6 +568,8 @@
       economy = data.economy || { balance: 100, currency: "CO-OP Coins" };
       updateRequired = !!data.update_required;
       versionInfo = { local: data.local_version || "1.0.0", remote: data.remote_version || "1.0.0" };
+      const vt = document.querySelector(".version-tag");
+      if (vt) vt.textContent = "v " + versionInfo.local;
     } catch {}
     const ls = document.getElementById("loadingScreen");
     if (ls) { ls.style.opacity = "0"; setTimeout(() => ls.remove(), 350); }
@@ -625,32 +628,44 @@
     return `<div class="avatar-circle" style="width:${size}px;height:${size}px;background:${bg};color:#fff;"><svg viewBox="0 0 24 24" width="${Math.round(size*0.52)}" height="${Math.round(size*0.52)}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>`;
   }
 
+  async function runUpdate(btn) {
+    btn.disabled = true;
+    btn.textContent = "Updating...";
+    const res = await api("/api/update");
+    if (res && res.ok) {
+      location.reload();
+    } else {
+      btn.disabled = false;
+      btn.textContent = "Download Latest";
+      const err = document.getElementById("updErr");
+      if (err) err.textContent = (res && res.error) || "Update failed.";
+    }
+  }
+
   async function launchGame(id) {
     if (!account) {
       switchPage("account");
       return;
     }
+    const gObj = GAMES.find(x => x.id === id) || {};
+    const folder = gObj.folder || id;
     if (!downloadedGames.includes(id)) {
       downloadingGame = id;
       renderPage();
       await new Promise(r => setTimeout(r, 950));
-      const gObj = GAMES.find(x => x.id === id) || {};
-      const dl = await api("/api/download", { game: id, folder: gObj.folder || id, repo: gObj.repo || "voutebison2-ux/Games" });
+      const dl = await api("/api/download", { game: id, folder, repo: gObj.repo || "voutebison2-ux/Games" });
       downloadedGames = dl.downloaded || [...downloadedGames, id];
       downloadingGame = null;
     }
-    const res = await api("/api/launch", { game: id });
+    const res = await api("/api/launch", { game: id, folder });
     if (res && res.lobby) {
       activeLobby = `${res.lobby} (${res.reason})`;
     }
+    activeGameUrl = (res && res.launch_url) || "";
     Object.keys(gameCounts).forEach(k => gameCounts[k] = 0);
     gameCounts[id] = 1;
     selectedGame = id;
-    if (id === "snake") {
-      switchPage("snake");
-    } else {
-      switchPage("play");
-    }
+    switchPage("play");
   }
 
   function renderPage() {
@@ -687,8 +702,9 @@
           <div class="panel" style="max-width:520px;width:100%;gap:16px;">
             <h2>Update Required</h2>
             <p style="color:var(--muted);line-height:1.5;">Your app version (<strong>v${versionInfo.local}</strong>) does not match the latest repo version (<strong>v${versionInfo.remote}</strong>). Download the latest update to continue playing. All your account &amp; settings data will be preserved.</p>
+            <p id="updErr" style="color:#d93025;font-size:13px;font-weight:600;"></p>
             <div class="row" style="justify-content:flex-end;">
-              <button class="mode-btn active" onclick="api('/api/update').then(()=>{updateRequired=false; switchPage(!appSettings.tos_accepted?'tos':(account?'discover':'account'));})">Download Latest</button>
+              <button class="mode-btn active" onclick="runUpdate(this)">Download Latest</button>
             </div>
           </div>
         </div>`;
@@ -737,25 +753,27 @@
         </div>`;
       }).join("")}</div>`;
     } else if (currentPage === "play") {
-      const g = GAMES.find(x => x.id === selectedGame) || GAMES[0];
-      let gameHtml = "";
-      if (g.id === "roulette") {
-        gameHtml = `<p id="rrStatus" style="font-weight:700;">Chamber 1/6 — Ready.</p><div class="row"><button class="mode-btn active" onclick="const hit=Math.random()<0.25; document.getElementById('rrStatus').textContent=hit?'BANG! You lost!':'Click... Safe!';">Pull Trigger</button></div>`;
-      } else if (g.id === "quickdraw") {
-        gameHtml = `<p id="qdStatus" style="font-weight:700;">Wait for DRAW...</p><div class="row"><button class="mode-btn active" onclick="document.getElementById('qdStatus').textContent='Fired in '+Math.floor(180+Math.random()*140)+'ms!'">DRAW!</button></div>`;
-      } else if (g.id === "bombpass") {
-        gameHtml = `<p id="bpStatus" style="font-weight:700;">Code: <strong>COOP</strong></p><input id="bpIn" class="input-box" placeholder="Type COOP" /><div class="row"><button class="mode-btn active" onclick="document.getElementById('bpStatus').textContent=document.getElementById('bpIn').value.toUpperCase()==='COOP'?'Passed safely!':'Wrong code!'">Pass Bomb</button></div>`;
+      const g = GAMES.find(x => x.id === selectedGame) || { title: selectedGame };
+      if (activeGameUrl) {
+        host.innerHTML = `
+          <div class="game-fullscreen" style="padding:0;">
+            <iframe src="${activeGameUrl}" sandbox="allow-scripts allow-same-origin" style="width:100%;height:100%;border:none;background:#000;"></iframe>
+            <div style="position:fixed;top:12px;left:12px;z-index:5200;padding:6px 12px;border-radius:999px;background:rgba(0,0,0,0.6);color:#fff;font-size:12px;font-weight:600;pointer-events:none;">Esc: Menu · Tab: Leaderboard</div>
+            <div id="overlayHost"></div>
+          </div>`;
       } else {
-        gameHtml = `<p id="pkStatus" style="font-weight:700;">Your Hand: A♠ K♠</p><div class="row"><button class="mode-btn active" onclick="document.getElementById('pkStatus').textContent='Showdown: You win the pot!'">Call / Showdown</button></div>`;
+        host.innerHTML = `
+          <div class="game-fullscreen">
+            <div class="panel" style="width:100%;max-width:520px;text-align:center;">
+              <h2>${g.title}</h2>
+              <p style="color:var(--muted);">Launched ${g.title} externally.</p>
+              <div class="row" style="justify-content:center;">
+                <button class="mode-btn active" onclick="switchPage('discover')">← ${t("back")}</button>
+              </div>
+            </div>
+            <div id="overlayHost"></div>
+          </div>`;
       }
-      host.innerHTML = `
-        <div class="game-fullscreen">
-          <div class="panel" style="width:100%;max-width:680px;">
-            <div class="row"><h2>${g.title}</h2><span style="font-size:12px;color:var(--muted);">Esc: Menu · Tab: Leaderboard</span></div>
-            ${gameHtml}
-          </div>
-          <div id="overlayHost"></div>
-        </div>`;
       renderOverlayMenus();
     } else if (currentPage === "detail") {
       const g = GAMES.find(x => x.id === selectedGame) || GAMES[0];

@@ -17,6 +17,17 @@ BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
 APP_VERSION = "1.0.00"
+
+
+def _get_local_version() -> str:
+    try:
+        if VERSION_FILE.exists():
+            txt = VERSION_FILE.read_text(encoding="utf-8").strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return APP_VERSION
 DATA_DIR = BASE_DIR / "data"
 DOWNLOADS_DIR = BASE_DIR / "downloads"
 REPOS_FILE = BASE_DIR / "repos.json"
@@ -249,7 +260,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
         if self.path == "/api/coop/context":
             acc = _load_json(ACCOUNT_FILE, None)
             gs = _load_json(GAME_SETTINGS_FILE, {})
-            payload = {"ok": True, "account": acc, "game_settings": gs, "api_version": APP_VERSION}
+            payload = {"ok": True, "account": acc, "game_settings": gs, "api_version": _get_local_version()}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -266,7 +277,8 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             acc = _load_json(ACCOUNT_FILE, None)
             settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
             downloaded = _load_json(DOWNLOADED_FILE, [])
-            remote_ver = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else APP_VERSION
+            local_ver = _get_local_version()
+            remote_ver = local_ver
             try:
                 import urllib.request
                 with urllib.request.urlopen("https://raw.githubusercontent.com/voutebison2-ux/Games/main/Latest%20Version", timeout=2.0) as vr:
@@ -286,9 +298,9 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                 "game_settings": _load_json(GAME_SETTINGS_FILE, {}),
                 "highscores": _load_json(HIGHSCORES_FILE, {}),
                 "economy": _load_json(ECONOMY_FILE, {"balance": 100, "currency": "CO-OP Coins"}),
-                "local_version": APP_VERSION,
+                "local_version": local_ver,
                 "remote_version": remote_ver,
-                "update_required": remote_ver != APP_VERSION,
+                "update_required": remote_ver != local_ver,
             }
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -344,9 +356,37 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             threading.Thread(target=lambda: os._exit(0), daemon=True).start()
             return
         elif self.path == "/api/update":
-            if VERSION_FILE.exists():
-                VERSION_FILE.write_text(APP_VERSION + "\n", encoding="utf-8")
-            resp = {"ok": True}
+            import io
+            import urllib.request
+            import zipfile
+            try:
+                remote_ver = _get_local_version()
+                with urllib.request.urlopen("https://raw.githubusercontent.com/voutebison2-ux/Games/main/Latest%20Version", timeout=5.0) as vr:
+                    v_txt = vr.read().decode("utf-8").strip()
+                    if v_txt:
+                        remote_ver = v_txt
+                req = urllib.request.Request("https://github.com/voutebison2-ux/Games/archive/refs/heads/main.zip", headers={"User-Agent": "CO-OP-Platform"})
+                with urllib.request.urlopen(req, timeout=20.0) as zr:
+                    zbytes = zr.read()
+                with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                    app_prefix = "Games-main/release/coop_party/"
+                    bat_entry = "Games-main/release/run.bat"
+                    for member in zf.infolist():
+                        if member.is_dir():
+                            continue
+                        if member.filename == bat_entry:
+                            (BASE_DIR.parent / "run.bat").write_bytes(zf.read(member.filename))
+                        elif member.filename.startswith(app_prefix):
+                            rel = member.filename[len(app_prefix):]
+                            if not rel or rel.startswith("data/") or rel.startswith("downloads/") or "__pycache__" in rel:
+                                continue
+                            dest = BASE_DIR / rel
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            dest.write_bytes(zf.read(member.filename))
+                VERSION_FILE.write_text(remote_ver + "\n", encoding="utf-8")
+                resp = {"ok": True, "version": remote_ver}
+            except Exception as exc:
+                resp = {"ok": False, "error": str(exc)}
         elif self.path == "/api/game_settings":
             cur = _load_json(GAME_SETTINGS_FILE, {})
             gid = str(data.get("game", "snake"))
@@ -366,37 +406,60 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                 _save_json(HIGHSCORES_FILE, cur)
             resp = {"ok": True, "highscores": cur}
         elif self.path == "/api/download":
+            import io
+            import urllib.request
+            import zipfile
             game_id = str(data.get("game", ""))
             folder = str(data.get("folder") or game_id)
             settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
             max_dl = max(1, int(settings.get("max_downloaded_games", 5)))
             downloaded = _load_json(DOWNLOADED_FILE, [])
-            if game_id and game_id not in downloaded:
-                while len(downloaded) >= max_dl:
-                    oldest = downloaded.pop(0)
-                    old_dir = DOWNLOADS_DIR / oldest
-                    if old_dir.exists():
-                        shutil.rmtree(old_dir, ignore_errors=True)
-                g_dir = DOWNLOADS_DIR / folder
+            g_dir = DOWNLOADS_DIR / folder
+            has_playable = (g_dir / "game" / "index.html").exists() or (g_dir / "index.html").exists() or (g_dir / "run.bat").exists()
+            if game_id and (game_id not in downloaded or not has_playable):
+                if game_id not in downloaded:
+                    while len(downloaded) >= max_dl:
+                        oldest = downloaded.pop(0)
+                        old_dir = DOWNLOADS_DIR / oldest
+                        if old_dir.exists():
+                            shutil.rmtree(old_dir, ignore_errors=True)
                 g_dir.mkdir(parents=True, exist_ok=True)
                 repo = str(data.get("repo", "voutebison2-ux/Games"))
-                base_raw = f"https://raw.githubusercontent.com/{repo}/main/Games/{folder}"
-                import urllib.request
-                for fname in ("config.json", "icon.png", "banner.png"):
-                    try:
-                        with urllib.request.urlopen(f"{base_raw}/{fname}", timeout=3.0) as r:
-                            (g_dir / fname).write_bytes(r.read())
-                    except Exception:
-                        pass
-                downloaded.append(game_id)
+                repo_name = repo.split("/")[-1]
+                prefix = f"{repo_name}-main/Games/{folder}/"
+                zip_url = f"https://github.com/{repo}/archive/refs/heads/main.zip"
+                try:
+                    req = urllib.request.Request(zip_url, headers={"User-Agent": "CO-OP-Platform"})
+                    with urllib.request.urlopen(req, timeout=20.0) as zr:
+                        zbytes = zr.read()
+                    with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                        for member in zf.infolist():
+                            if member.is_dir() or not member.filename.startswith(prefix):
+                                continue
+                            rel = member.filename[len(prefix):]
+                            if not rel:
+                                continue
+                            dest = g_dir / rel
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            dest.write_bytes(zf.read(member.filename))
+                except Exception:
+                    base_raw = f"https://raw.githubusercontent.com/{repo}/main/Games/{folder}"
+                    for fname in ("config.json", "icon.png", "banner.png", "run.bat"):
+                        try:
+                            with urllib.request.urlopen(f"{base_raw}/{fname}", timeout=3.0) as r:
+                                (g_dir / fname).write_bytes(r.read())
+                        except Exception:
+                            pass
+                if game_id not in downloaded:
+                    downloaded.append(game_id)
                 _save_json(DOWNLOADED_FILE, downloaded)
             resp = {"ok": True, "downloaded": downloaded}
         elif self.path == "/api/launch":
-            game_id = str(data.get("game", "poker"))
+            game_id = str(data.get("game", ""))
+            folder = str(data.get("folder") or game_id)
             for k in ACTIVE_GAME_PLAYERS:
                 ACTIVE_GAME_PLAYERS[k] = 0
-            if game_id in ACTIVE_GAME_PLAYERS:
-                ACTIVE_GAME_PLAYERS[game_id] = 1
+            ACTIVE_GAME_PLAYERS[game_id] = 1
             friends = set(f.lower() for f in _load_json(DATA_DIR / "friends.json", []))
             servers = _load_json(DATA_DIR / "servers.json", [])
             game_servers = [s for s in servers if s.get("game") == game_id and s.get("players", 0) < s.get("max", 8)]
@@ -411,7 +474,17 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                 import random
                 chosen = {"id": f"COOP-{random.randint(1000, 9999)}", "game": game_id, "players": 1, "max": 8}
                 reason = "Created new server"
-            resp = {"ok": True, "game": game_id, "lobby": chosen["id"], "reason": reason}
+
+            g_dir = DOWNLOADS_DIR / folder
+            launch_url = ""
+            if (g_dir / "game" / "index.html").exists():
+                launch_url = f"/downloads/{folder}/game/index.html"
+            elif (g_dir / "index.html").exists():
+                launch_url = f"/downloads/{folder}/index.html"
+            elif (g_dir / "run.bat").exists():
+                subprocess.Popen(["cmd.exe", "/c", "run.bat"], cwd=str(g_dir))
+
+            resp = {"ok": True, "game": game_id, "folder": folder, "lobby": chosen["id"], "reason": reason, "launch_url": launch_url}
         elif self.path == "/api/settings":
             cur = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
             cur.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS})
