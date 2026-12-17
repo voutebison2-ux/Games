@@ -1,678 +1,1235 @@
-import { soundEngine } from "./audio";
-import { stepCarPhysics, type CarControlInput, type CarState } from "./physics";
-import { buildTrack, type RaceTrack } from "./tracks";
-import type { BotSettings, CoopTheme, RaceHud, RacePhase, TrackId } from "./types";
+import { audioEngine } from "./audio";
+import { coop } from "./coop";
+import { t, type TranslationKey } from "./i18n";
+import {
+  AI_LIVERIES,
+  CAR_SPECS,
+  computeAiInput,
+  createCarState,
+  resolveCarCollisions,
+  stepCarPhysics
+} from "./physics";
+import { DriftRenderer, renderTrackPreviewCanvas } from "./renderer";
+import { ALL_TRACK_IDS, getTrack } from "./tracks";
+import type {
+  CarControlInput,
+  CarSpecId,
+  CarState,
+  DriftEvent,
+  GameMode,
+  Lang,
+  MapVoteOption,
+  PersistedStats,
+  RaceTrack,
+  RemotePeerState,
+  ThemePalette,
+  TimeOfDay,
+  TrackId,
+  WeatherKind
+} from "./types";
 
-interface SkidMark {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  alpha: number;
+type ScreenPhase = "warmup" | "countdown" | "racing" | "finished";
+type SubModal = "none" | "garage" | "coach" | "stats";
+
+const FIXED_DT = 1 / 120;
+const DRIFT_ATTACK_DURATION_MS = 90_000;
+const WARMUP_VOTE_SECONDS = 18;
+const POST_RACE_VOTE_SECONDS = 12;
+
+const ALL_WEATHERS: WeatherKind[] = ["clear", "rain", "storm", "fog"];
+const ALL_TIMES: TimeOfDay[] = ["day", "sunset", "night"];
+
+const DEFAULT_STATS: PersistedStats = {
+  bestDriftScore: 0,
+  bestCombo: 1,
+  bestLapMs: 0,
+  totalDriftPoints: 0,
+  racesCompleted: 0,
+  racesWon: 0,
+  selectedCar: "s15",
+  selectedTrack: "downtown",
+  selectedMode: "race"
+};
+
+function formatTimeMs(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms));
+  const mins = Math.floor(safe / 60000);
+  const secs = Math.floor((safe % 60000) / 1000);
+  const tenths = Math.floor((safe % 1000) / 100);
+  return `${mins}:${secs.toString().padStart(2, "0")}.${tenths}`;
 }
 
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  alpha: number;
-  color: string;
-  life: number;
-  maxLife: number;
+function trackNameKey(id: TrackId): TranslationKey {
+  if (id === "downtown") return "trackDowntown";
+  if (id === "chinatown") return "trackChinatown";
+  if (id === "harbor") return "trackHarbor";
+  if (id === "airport") return "trackAirport";
+  if (id === "canyon") return "trackCanyon";
+  if (id === "strip") return "trackStrip";
+  return "trackExpressway";
 }
 
-const TOTAL_LAPS = 3;
-const RIVAL_SPECS = [
-  { name: "Vortex", color: "#ef4444", accent: "#fca5a5" },
-  { name: "Apex", color: "#f59e0b", accent: "#fde68a" },
-  { name: "Cipher", color: "#10b981", accent: "#6ee7b7" },
-  { name: "Phantom", color: "#a855f7", accent: "#d8b4fe" },
-  { name: "Blaze", color: "#ec4899", accent: "#f9a8d4" },
-];
-
-function normalizeAngle(a: number): number {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
+function weatherKey(w: WeatherKind): TranslationKey {
+  if (w === "rain") return "weatherRain";
+  if (w === "storm") return "weatherStorm";
+  if (w === "fog") return "weatherFog";
+  return "weatherClear";
 }
 
-export interface DriftGameCallbacks {
-  onHud: (hud: RaceHud) => void;
-  onLapCompleted: (lap: number, totalLaps: number) => void;
-  onRaceFinished: (
-    position: number,
-    score: number,
-    driftScore: number,
-    bestCombo: number
-  ) => void;
+function timeKey(tod: TimeOfDay): TranslationKey {
+  if (tod === "sunset") return "timeSunset";
+  if (tod === "night") return "timeNight";
+  return "timeDay";
 }
 
-export class DriftArenaGame {
-  private ctx: CanvasRenderingContext2D;
-  private width = 1280;
-  private height = 720;
-  private rafId: number | null = null;
-  private lastTs = 0;
+export class ApexDriftApp {
+  private root: HTMLElement;
+  private viewport: HTMLElement;
 
-  private track: RaceTrack;
+  private lang: Lang = coop.getLanguage();
+  private theme: ThemePalette = coop.getTheme();
+  private stats: PersistedStats = { ...DEFAULT_STATS };
+  private mode: GameMode = "race";
+  private trackId: TrackId = "downtown";
+  private weather: WeatherKind = "clear";
+  private timeOfDay: TimeOfDay = "sunset";
+  private carId: CarSpecId = "s15";
+  private track: RaceTrack = getTrack("downtown");
+
+  private phase: ScreenPhase = "warmup";
+  private modal: SubModal = "none";
   private cars: CarState[] = [];
-  private skids: SkidMark[] = [];
-  private particles: Particle[] = [];
-  private phase: RacePhase = "menu";
-  private countdownTimer = 3.2;
-  private lastCountdownBeep = 4;
-  private raceElapsed = 0;
-  private bestCombo = 0;
-  private prevPlayerLap = 0;
-  private hudTick = 0;
+  private player!: CarState;
+  private renderer: DriftRenderer;
 
-  private playerName = "Player";
-  private settings: BotSettings;
-  private theme: CoopTheme;
-  private engineerMsg = "";
   private keys = new Set<string>();
-  private camX = 0;
-  private camY = 0;
-  private prevRearPos = new Map<string, { lx: number; ly: number; rx: number; ry: number }>();
+  private lastShiftTapMs = 0;
+  private pendingNitroBurst = false;
 
-  constructor(
-    private readonly canvas: HTMLCanvasElement,
-    trackId: TrackId,
-    settings: BotSettings,
-    theme: CoopTheme,
-    private readonly callbacks: DriftGameCallbacks
-  ) {
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("2D canvas unavailable");
-    this.ctx = context;
-    this.settings = { ...settings };
-    this.theme = theme;
-    this.track = buildTrack(trackId);
+  private lastRafMs = 0;
+  private accumulator = 0;
+  private countdownTimer = 0;
+  private lastCountdownInt = 4;
+  private raceElapsedMs = 0;
+
+  // Map voting state (3 randomly chosen out of 7 GTA 3D circuits)
+  private voteRoundId = 1;
+  private voteOptions: MapVoteOption[] = [];
+  private votesByVoter = new Map<string, number>();
+  private voteTimer = WARMUP_VOTE_SECONDS;
+  private aiVoteSchedule: Array<{ voter: string; atRemaining: number; choice: number; cast: boolean }> = [];
+  private lastVoteUiTick = -1;
+
+  private remotePeers = new Map<string, RemotePeerState>();
+  private lastNetSendMs = 0;
+  private lastNetPollMs = 0;
+
+  private coachText = "";
+  private coachLoading = false;
+  private finishNewRecord = false;
+  private finishPlacement = 1;
+
+  private hudEl!: HTMLElement;
+  private finishEl!: HTMLElement;
+  private modalEl!: HTMLElement;
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    this.viewport = document.createElement("div");
+    this.viewport.style.position = "absolute";
+    this.viewport.style.inset = "0";
+    this.root.appendChild(this.viewport);
+
+    this.renderer = new DriftRenderer(this.viewport, this.track);
+    this.buildOverlayContainers();
+    this.applyTheme(this.theme);
+    this.setupGrid(true);
+    this.startVoteRound(WARMUP_VOTE_SECONDS);
+
+    this.bindInputs();
     this.handleResize();
+    window.addEventListener("resize", () => this.handleResize());
 
-    window.addEventListener("resize", this.handleResize);
-    window.addEventListener("keydown", this.onKeyDown);
-    window.addEventListener("keyup", this.onKeyUp);
+    coop.onReady(() => {
+      this.lang = coop.getLanguage();
+      this.theme = coop.getTheme();
+      this.applyTheme(this.theme);
+      void this.loadPersistedStats();
+      this.renderOverlays();
+    });
 
-    this.setupGrid();
-    this.startLoop();
+    coop.onLanguageChange((nextLang) => {
+      this.lang = nextLang;
+      this.renderOverlays();
+    });
+
+    coop.onThemeChange((nextTheme) => {
+      this.theme = nextTheme;
+      this.applyTheme(nextTheme);
+    });
+
+    this.renderOverlays();
+    this.lastRafMs = performance.now();
+    requestAnimationFrame((ts) => this.frame(ts));
   }
 
-  destroy(): void {
-    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
-    window.removeEventListener("resize", this.handleResize);
-    window.removeEventListener("keydown", this.onKeyDown);
-    window.removeEventListener("keyup", this.onKeyUp);
-  }
-
-  setPlayerName(name: string): void {
-    this.playerName = name;
-    const p = this.cars.find((c) => c.isPlayer);
-    if (p) p.name = name;
-  }
-
-  setTheme(theme: CoopTheme): void {
-    this.theme = theme;
-  }
-
-  setSettings(settings: BotSettings): void {
-    this.settings = { ...settings };
-  }
-
-  setEngineerMsg(msg: string): void {
-    this.engineerMsg = msg;
-    this.emitHud();
-  }
-
-  setTrack(trackId: TrackId): void {
-    this.track = buildTrack(trackId);
-    if (this.phase === "menu") {
-      this.setupGrid();
+  private async loadPersistedStats(): Promise<void> {
+    const res = await coop.data.get("stats");
+    if (res.ok && res.data && typeof res.data === "object" && !res.tampered) {
+      const raw = res.data as Partial<PersistedStats>;
+      this.stats = {
+        bestDriftScore: typeof raw.bestDriftScore === "number" ? raw.bestDriftScore : 0,
+        bestCombo: typeof raw.bestCombo === "number" ? raw.bestCombo : 1,
+        bestLapMs: typeof raw.bestLapMs === "number" ? raw.bestLapMs : 0,
+        totalDriftPoints: typeof raw.totalDriftPoints === "number" ? raw.totalDriftPoints : 0,
+        racesCompleted: typeof raw.racesCompleted === "number" ? raw.racesCompleted : 0,
+        racesWon: typeof raw.racesWon === "number" ? raw.racesWon : 0,
+        selectedCar: raw.selectedCar && raw.selectedCar in CAR_SPECS ? raw.selectedCar : "s15",
+        selectedTrack:
+          raw.selectedTrack && ALL_TRACK_IDS.includes(raw.selectedTrack) ? raw.selectedTrack : "downtown",
+        selectedMode: raw.selectedMode === "drift" ? "drift" : "race"
+      };
+      this.carId = this.stats.selectedCar;
+      this.mode = this.stats.selectedMode;
+      this.renderOverlays();
     }
   }
 
-  startRace(): void {
-    this.setupGrid();
-    this.phase = "countdown";
-    this.countdownTimer = 3.2;
-    this.lastCountdownBeep = 4;
-    this.raceElapsed = 0;
-    this.bestCombo = 0;
-    this.prevPlayerLap = 0;
-    this.skids = [];
-    this.particles = [];
-    this.emitHud();
+  private saveStats(): void {
+    this.stats.selectedCar = this.carId;
+    this.stats.selectedTrack = this.trackId;
+    this.stats.selectedMode = this.mode;
+    void coop.data.set("stats", this.stats);
   }
 
-  private setupGrid(): void {
-    this.cars = [];
-    this.prevRearPos.clear();
-    const startPt = this.track.samples[0]!;
-    const baseAngle = Math.atan2(startPt.ty, startPt.tx);
-    const botCount = this.settings.bots_enabled
-      ? Math.max(0, Math.min(5, this.settings.bot_count))
-      : 0;
+  private applyTheme(theme: ThemePalette): void {
+    const st = document.documentElement.style;
+    st.setProperty("--bg", theme.bg);
+    st.setProperty("--surface", theme.surface);
+    st.setProperty("--card", theme.card);
+    st.setProperty("--border", theme.border);
+    st.setProperty("--text", theme.text);
+    st.setProperty("--muted", theme.muted);
+    st.setProperty("--accent", theme.accent);
+  }
 
-    const diffScale =
-      this.settings.bot_difficulty === "hard"
-        ? 0.99
-        : this.settings.bot_difficulty === "medium"
-        ? 0.9
-        : 0.78;
+  private handleResize(): void {
+    const w = Math.max(320, this.root.clientWidth);
+    const h = Math.max(240, this.root.clientHeight);
+    this.renderer.resize(w, h);
+  }
 
-    const total = 1 + botCount;
-    for (let i = 0; i < total; i++) {
-      const isPlayer = i === 0;
-      const row = Math.floor(i / 2);
-      const lane = i % 2 === 0 ? -38 : 38;
-      const back = 42 + row * 68;
-      const sx = startPt.x - startPt.tx * back + startPt.nx * lane;
-      const sy = startPt.y - startPt.ty * back + startPt.ny * lane;
-      const spec = RIVAL_SPECS[(i - 1 + RIVAL_SPECS.length) % RIVAL_SPECS.length]!;
-      this.cars.push({
-        id: isPlayer ? "player" : `bot_${i}`,
-        name: isPlayer ? this.playerName : spec.name,
-        isPlayer,
-        color: isPlayer ? "#0088ff" : spec.color,
-        accent: isPlayer ? "#93c5fd" : spec.accent,
-        x: sx,
-        y: sy,
-        vx: 0,
-        vy: 0,
-        angle: baseAngle,
-        steerAngle: 0,
-        nitro: 100,
-        boosting: false,
-        drifting: false,
-        slipAngle: 0,
-        driftScore: 0,
-        activeDrift: 0,
-        driftMultiplier: 1,
-        driftHoldTimer: 0,
-        lap: 0,
-        trackIdx: 0,
-        furthestCheckpoint: 0,
-        totalProgress: -back * 0.01,
-        finished: false,
-        finishTime: 0,
-        aiSpeedScale: isPlayer ? 1 : diffScale + (Math.random() - 0.5) * 0.05,
-        aiLaneOffset: isPlayer ? 0 : (i % 2 === 0 ? -24 : 24),
+  private bindInputs(): void {
+    window.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (e.key === "Escape" || e.key === "Tab") return;
+
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
+
+      const code = e.code;
+      const wasDown = this.keys.has(code);
+      this.keys.add(code);
+
+      if (code === "KeyE" && !e.repeat) {
+        this.pendingNitroBurst = true;
+      } else if ((code === "ShiftLeft" || code === "ShiftRight") && !wasDown && !e.repeat) {
+        const now = performance.now();
+        if (now - this.lastShiftTapMs < 270) {
+          this.pendingNitroBurst = true;
+        }
+        this.lastShiftTapMs = now;
+      } else if (code === "KeyM" && !e.repeat) {
+        audioEngine.setMuted(!audioEngine.isMuted());
+        this.renderHudControls();
+      } else if (code === "KeyR" && !e.repeat && (this.phase === "racing" || this.phase === "warmup")) {
+        this.resetPlayerToCenterline();
+      }
+    });
+
+    window.addEventListener("keyup", (e: KeyboardEvent) => {
+      this.keys.delete(e.code);
+    });
+
+    window.addEventListener("blur", () => {
+      this.keys.clear();
+    });
+  }
+
+  private resetPlayerToCenterline(): void {
+    const pt = this.track.points[this.player.trackIdx] ?? this.track.points[0]!;
+    this.player.x = pt.x;
+    this.player.y = pt.y;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.yawRate = 0;
+    this.player.angle = Math.atan2(pt.ty, pt.tx);
+    this.player.activeDrift = 0;
+    this.player.combo = 1;
+    this.player.driftCharge = 0;
+    this.player.miniTurboTier = 0;
+  }
+
+  private setupGrid(snapCam: boolean): void {
+    this.track = getTrack(this.trackId);
+    const settings = coop.getSettings();
+    const list: CarState[] = [];
+
+    const playerName = coop.getPlayerName();
+    const pCar = createCarState({
+      id: "player",
+      name: playerName,
+      isPlayer: true,
+      specId: this.carId,
+      track: this.track,
+      gridSlot: 0
+    });
+    list.push(pCar);
+
+    if (this.mode === "race" && settings.bots_enabled) {
+      const botCount = Math.max(0, Math.min(5, settings.bot_count));
+      for (let i = 0; i < botCount; i++) {
+        const liv = AI_LIVERIES[i % AI_LIVERIES.length]!;
+        const bot = createCarState({
+          id: `bot_${i}`,
+          name: `AI-${i + 1}`,
+          isPlayer: false,
+          specId: liv.specId,
+          color: liv.color,
+          accent: liv.accent,
+          track: this.track,
+          gridSlot: i + 1,
+          aiLaneOffset: ((i % 3) - 1) * 32
+        });
+        list.push(bot);
+      }
+    }
+
+    this.cars = list;
+    this.player = pCar;
+    if (snapCam) {
+      this.renderer.resetTrackSurface(this.track);
+      this.renderer.snapCameraTo(this.player);
+    }
+  }
+
+  private startVoteRound(durationSec: number): void {
+    this.voteRoundId += 1;
+    this.votesByVoter.clear();
+    this.voteTimer = durationSec;
+    this.lastVoteUiTick = Math.ceil(durationSec);
+
+    // Randomly draw 3 distinct maps out of the 7 GTA 3D circuits
+    const pool = ALL_TRACK_IDS.filter((id) => id !== this.trackId);
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    const pickedTracks: TrackId[] = [shuffled[0]!, shuffled[1]!, shuffled[2]!];
+
+    this.voteOptions = pickedTracks.map((tr, idx) => ({
+      index: idx,
+      trackId: tr,
+      weather: ALL_WEATHERS[Math.floor(Math.random() * ALL_WEATHERS.length)]!,
+      timeOfDay: ALL_TIMES[Math.floor(Math.random() * ALL_TIMES.length)]!
+    }));
+
+    // Staggered AI bot votes (when bots enabled via launcher)
+    this.aiVoteSchedule = [];
+    const settings = coop.getSettings();
+    const voterBots = settings.bots_enabled ? Math.max(1, Math.min(5, settings.bot_count)) : 0;
+    for (let i = 0; i < voterBots; i++) {
+      this.aiVoteSchedule.push({
+        voter: `AI-${i + 1}`,
+        atRemaining: Math.max(1.4, durationSec - (1.4 + i * 1.8 + Math.random())),
+        choice: Math.floor(Math.random() * 3),
+        cast: false
       });
     }
+  }
 
-    const player = this.cars[0];
-    if (player) {
-      this.camX = player.x;
-      this.camY = player.y;
+  private castPlayerVote(optionIdx: number): void {
+    const myName = coop.getPlayerName();
+    this.votesByVoter.set(myName, optionIdx);
+    if (coop.getLobby()) {
+      coop.send({ kind: "map_vote", roundId: this.voteRoundId, optionIdx });
     }
+    this.updateVoteCountsInPlace();
   }
 
-  private handleResize = (): void => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
-    this.canvas.width = Math.floor(this.width * dpr);
-    this.canvas.height = Math.floor(this.height * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  };
-
-  private onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === "Escape" || e.key === "Tab") return;
-    this.keys.add(e.key.toLowerCase());
-  };
-
-  private onKeyUp = (e: KeyboardEvent): void => {
-    this.keys.delete(e.key.toLowerCase());
-  };
-
-  private startLoop(): void {
-    this.lastTs = performance.now();
-    const tick = (now: number): void => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTs) / 1000));
-      this.lastTs = now;
-      this.update(dt);
-      this.render();
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
+  private getVoteCounts(): [number, number, number] {
+    const counts: [number, number, number] = [0, 0, 0];
+    for (const idx of this.votesByVoter.values()) {
+      if (idx === 0 || idx === 1 || idx === 2) counts[idx] += 1;
+    }
+    return counts;
   }
 
-  private readPlayerInput(): CarControlInput {
-    const up = this.keys.has("w") || this.keys.has("arrowup");
-    const down = this.keys.has("s") || this.keys.has("arrowdown");
-    const left = this.keys.has("a") || this.keys.has("arrowleft");
-    const right = this.keys.has("d") || this.keys.has("arrowright");
+  private launchWinningVotedMap(): void {
+    const counts = this.getVoteCounts();
+    let bestIdx = 0;
+    let bestCount = -1;
+    for (let i = 0; i < 3; i++) {
+      const c = counts[i] ?? 0;
+      if (c > bestCount) {
+        bestCount = c;
+        bestIdx = i;
+      }
+    }
+    const chosen = this.voteOptions[bestIdx] ?? this.voteOptions[0];
+    if (chosen) {
+      this.trackId = chosen.trackId;
+      this.weather = chosen.weather;
+      this.timeOfDay = chosen.timeOfDay;
+    }
+    this.startSession();
+  }
+
+  private startSession(): void {
+    this.modal = "none";
+    this.setupGrid(true);
+    this.raceElapsedMs = 0;
+    this.countdownTimer = 2.6;
+    this.lastCountdownInt = 4;
+    this.phase = "countdown";
+    this.finishNewRecord = false;
+    this.saveStats();
+    this.renderOverlays();
+  }
+
+  private returnToWarmup(): void {
+    this.phase = "warmup";
+    this.setupGrid(true);
+    this.startVoteRound(WARMUP_VOTE_SECONDS);
+    this.renderOverlays();
+  }
+
+  private getPlayerInput(): CarControlInput {
+    const up = this.keys.has("KeyW") || this.keys.has("ArrowUp");
+    const down = this.keys.has("KeyS") || this.keys.has("ArrowDown");
+    const left = this.keys.has("KeyA") || this.keys.has("ArrowLeft");
+    const right = this.keys.has("KeyD") || this.keys.has("ArrowRight");
+    const handbrake = this.keys.has("Space");
+    const boost = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    const nitroBurst = this.pendingNitroBurst;
+    this.pendingNitroBurst = false;
+
     return {
       throttle: (up ? 1 : 0) - (down ? 1 : 0),
       steer: (right ? 1 : 0) - (left ? 1 : 0),
-      handbrake: this.keys.has(" "),
-      boost: this.keys.has("shift"),
+      handbrake,
+      boost,
+      nitroBurst
     };
   }
 
-  private computeBotInput(bot: CarState): CarControlInput {
-    const n = this.track.samples.length;
-    const lookAheadIdx = (bot.trackIdx + 9) % n;
-    const targetPt = this.track.samples[lookAheadIdx]!;
-    const tx = targetPt.x + targetPt.nx * bot.aiLaneOffset;
-    const ty = targetPt.y + targetPt.ny * bot.aiLaneOffset;
-    const desired = Math.atan2(ty - bot.y, tx - bot.x);
-    const diff = normalizeAngle(desired - bot.angle);
+  private stepVoteTimer(dt: number): void {
+    if (this.modal !== "none") return;
+    this.voteTimer = Math.max(0, this.voteTimer - dt);
 
-    const sharpTurn = Math.abs(diff) > 0.42;
-    const speed = Math.hypot(bot.vx, bot.vy);
-    return {
-      throttle: sharpTurn && speed > 360 ? 0.35 : 1,
-      steer: Math.max(-1, Math.min(1, diff * 2.4)),
-      handbrake: Math.abs(diff) > 0.72 && speed > 290,
-      boost: Math.abs(diff) < 0.14 && bot.nitro > 45,
-    };
-  }
-
-  private update(dt: number): void {
-    if (this.phase === "menu") {
-      const p = this.cars[0];
-      if (p) {
-        this.camX = p.x;
-        this.camY = p.y;
+    let changed = false;
+    for (const item of this.aiVoteSchedule) {
+      if (!item.cast && this.voteTimer <= item.atRemaining) {
+        item.cast = true;
+        this.votesByVoter.set(item.voter, item.choice);
+        changed = true;
       }
-      return;
+    }
+    if (changed) this.updateVoteCountsInPlace();
+
+    const ceil = Math.ceil(this.voteTimer);
+    if (ceil !== this.lastVoteUiTick) {
+      this.lastVoteUiTick = ceil;
+      const timerEl = this.root.querySelector<HTMLElement>("[data-vote-timer]");
+      if (timerEl) timerEl.textContent = `${t(this.lang, "voteStartsIn")} ${ceil}s`;
     }
 
+    if (this.voteTimer <= 0) {
+      this.launchWinningVotedMap();
+    }
+  }
+
+  private frame(nowMs: number): void {
+    const dtRaw = (nowMs - this.lastRafMs) / 1000;
+    this.lastRafMs = nowMs;
+    const frameDt = Math.min(0.05, Math.max(0.001, dtRaw));
+
     if (this.phase === "countdown") {
-      this.countdownTimer -= dt;
-      const ceilSec = Math.ceil(this.countdownTimer);
-      if (ceilSec < this.lastCountdownBeep && ceilSec >= 1) {
-        this.lastCountdownBeep = ceilSec;
-        soundEngine.play("beep");
+      this.countdownTimer -= frameDt;
+      const ceil = Math.ceil(this.countdownTimer);
+      if (ceil !== this.lastCountdownInt && ceil >= 1 && ceil <= 3) {
+        this.lastCountdownInt = ceil;
+        audioEngine.playCountdown(false);
       }
       if (this.countdownTimer <= 0) {
         this.phase = "racing";
-        soundEngine.play("go");
+        audioEngine.playCountdown(true);
+        this.renderOverlays();
       }
-      this.emitHud();
-      return;
+      this.updateCountdownBanner();
     }
 
-    if (this.phase === "racing") {
-      this.raceElapsed += dt;
+    if (this.phase === "racing" || this.phase === "warmup") {
+      this.accumulator += frameDt;
+      const events: DriftEvent[] = [];
+      const pInput = this.getPlayerInput();
+      const difficulty = coop.getSettings().bot_difficulty;
+
+      while (this.accumulator >= FIXED_DT) {
+        if (this.phase === "racing") this.raceElapsedMs += FIXED_DT * 1000;
+        for (const car of this.cars) {
+          const inp = car.isPlayer
+            ? pInput
+            : computeAiInput(car, this.track, difficulty, this.player.totalProgress);
+          stepCarPhysics(car, inp, this.track, FIXED_DT, events, this.raceElapsedMs, this.weather, this.cars);
+        }
+        resolveCarCollisions(this.cars);
+        this.accumulator -= FIXED_DT;
+      }
+
+      for (const ev of events) {
+        audioEngine.handleDriftEvent(ev);
+        this.renderer.onDriftEvent(ev, this.lang, nowMs);
+        if ((ev.kind === "apex_clip" || ev.kind === "wall_kiss") && this.player.lastClipZoneId) {
+          this.renderer.markClipZoneFlash(this.player.lastClipZoneId, nowMs);
+        }
+      }
+
+      audioEngine.updateFromCar(this.player, pInput.throttle > 0);
+      audioEngine.updateWeather(this.weather, true);
+      const lightning = this.renderer.updateEffects(this.cars, frameDt, this.weather);
+      if (lightning) audioEngine.playThunder();
+
+      if (this.phase === "warmup") {
+        this.stepVoteTimer(frameDt);
+      } else if (this.phase === "racing") {
+        if (this.mode === "race" && this.player.lap > this.track.laps && !this.player.finished) {
+          this.finishRun(nowMs);
+        } else if (this.mode === "drift" && this.raceElapsedMs >= DRIFT_ATTACK_DURATION_MS) {
+          this.finishRun(nowMs);
+        }
+      }
+
+      this.syncMultiplayer(nowMs);
+      this.updateHud();
+    } else if (this.phase === "finished") {
+      audioEngine.updateWeather(this.weather, false);
+      this.renderer.updateEffects(this.cars, frameDt, this.weather);
+      this.stepVoteTimer(frameDt);
+      this.syncMultiplayer(nowMs);
     }
 
-    for (const car of this.cars) {
-      if (car.finished) continue;
-      const input = car.isPlayer ? this.readPlayerInput() : this.computeBotInput(car);
-      stepCarPhysics(car, input, this.track, dt);
+    const w = Math.max(320, this.root.clientWidth);
+    const h = Math.max(240, this.root.clientHeight);
+    this.renderer.render(
+      null,
+      w,
+      h,
+      this.track,
+      this.cars,
+      this.player,
+      Array.from(this.remotePeers.values()),
+      this.theme,
+      frameDt,
+      nowMs,
+      this.weather,
+      this.timeOfDay
+    );
 
-      if (car.isPlayer) {
-        const comboVal = Math.round(car.activeDrift * car.driftMultiplier);
-        if (comboVal > this.bestCombo) this.bestCombo = comboVal;
-        if (car.lap > this.prevPlayerLap && car.lap < TOTAL_LAPS) {
-          this.prevPlayerLap = car.lap;
-          soundEngine.play("lap");
-          this.callbacks.onLapCompleted(car.lap + 1, TOTAL_LAPS);
-        }
-      }
+    requestAnimationFrame((ts) => this.frame(ts));
+  }
 
-      if (car.lap >= TOTAL_LAPS && !car.finished) {
-        car.finished = true;
-        car.finishTime = this.raceElapsed;
-        if (car.activeDrift > 0) {
-          car.driftScore += Math.round(car.activeDrift * car.driftMultiplier);
-          car.activeDrift = 0;
-        }
-        if (car.isPlayer) {
-          this.phase = "finished";
-          soundEngine.play("finish");
-          const ordered = this.getStandings();
-          const pos = ordered.findIndex((c) => c.isPlayer) + 1;
-          const posBonus = Math.max(0, (ordered.length - pos + 1) * 400);
-          const finalScore = posBonus + car.driftScore;
-          this.callbacks.onRaceFinished(pos, finalScore, car.driftScore, this.bestCombo);
-        }
-      }
+  private finishRun(nowMs: number): void {
+    this.player.finished = true;
+    this.player.finishTime = this.raceElapsedMs;
+    if (this.player.activeDrift > 0) {
+      this.player.driftScore += Math.round(this.player.activeDrift);
+      this.player.activeDrift = 0;
+    }
 
-      // Skid marks & smoke particles when drifting
-      const cos = Math.cos(car.angle);
-      const sin = Math.sin(car.angle);
-      const rearX = car.x - cos * 16;
-      const rearY = car.y - sin * 16;
-      const lx = rearX - sin * 9;
-      const ly = rearY + cos * 9;
-      const rx = rearX + sin * 9;
-      const ry = rearY - cos * 9;
-      const prev = this.prevRearPos.get(car.id);
+    audioEngine.silenceContinuous();
+    audioEngine.handleDriftEvent({
+      kind: "finish",
+      carId: this.player.id,
+      isPlayer: true,
+      x: this.player.x,
+      y: this.player.y,
+      value: this.player.driftScore,
+      tier: 0,
+      combo: this.player.bestCombo
+    });
 
-      if (car.drifting && prev) {
-        this.skids.push({ x1: prev.lx, y1: prev.ly, x2: lx, y2: ly, alpha: 0.5 });
-        this.skids.push({ x1: prev.rx, y1: prev.ry, x2: rx, y2: ry, alpha: 0.5 });
-        if (this.skids.length > 900) this.skids.splice(0, 2);
+    const sorted = [...this.cars].sort((a, b) => b.totalProgress - a.totalProgress);
+    this.finishPlacement = sorted.findIndex((c) => c.id === this.player.id) + 1;
 
-        if (Math.random() < 0.65) {
-          this.particles.push({
-            x: (lx + rx) / 2 + (Math.random() - 0.5) * 8,
-            y: (ly + ry) / 2 + (Math.random() - 0.5) * 8,
-            vx: -car.vx * 0.15 + (Math.random() - 0.5) * 30,
-            vy: -car.vy * 0.15 + (Math.random() - 0.5) * 30,
-            radius: 6 + Math.random() * 6,
-            alpha: 0.45,
-            color: "#e2e8f0",
-            life: 0.45,
-            maxLife: 0.45,
+    const totalRunScore =
+      this.player.driftScore + (this.mode === "race" ? Math.max(0, 7 - this.finishPlacement) * 500 : 0);
+
+    this.finishNewRecord = totalRunScore > this.stats.bestDriftScore;
+    this.stats.bestDriftScore = Math.max(this.stats.bestDriftScore, totalRunScore);
+    this.stats.bestCombo = Math.max(this.stats.bestCombo, this.player.bestCombo);
+    if (this.player.bestLapMs > 0 && (this.stats.bestLapMs === 0 || this.player.bestLapMs < this.stats.bestLapMs)) {
+      this.stats.bestLapMs = this.player.bestLapMs;
+    }
+    this.stats.totalDriftPoints += this.player.driftScore;
+    this.stats.racesCompleted += 1;
+    if (this.mode === "race" && this.finishPlacement === 1) {
+      this.stats.racesWon += 1;
+    }
+
+    coop.reportScore(totalRunScore);
+    this.saveStats();
+    this.phase = "finished";
+    this.startVoteRound(POST_RACE_VOTE_SECONDS);
+    this.renderOverlays();
+    void this.askCoach(t(this.lang, "coachAutoFinish"), true);
+    void nowMs;
+  }
+
+  private syncMultiplayer(nowMs: number): void {
+    const lobbyId = coop.getLobby();
+    if (!lobbyId) return;
+
+    if (nowMs - this.lastNetSendMs > 70) {
+      this.lastNetSendMs = nowMs;
+      coop.send({
+        kind: "pose",
+        x: Math.round(this.player.x),
+        y: Math.round(this.player.y),
+        vx: Math.round(this.player.vx),
+        vy: Math.round(this.player.vy),
+        angle: Number(this.player.angle.toFixed(3)),
+        drifting: this.player.drifting,
+        driftIntensity: Number(this.player.driftIntensity.toFixed(2)),
+        miniTurboTier: this.player.miniTurboTier,
+        color: this.player.color,
+        accent: this.player.accent,
+        lap: this.player.lap,
+        driftScore: Math.round(this.player.driftScore + this.player.activeDrift)
+      });
+    }
+
+    if (nowMs - this.lastNetPollMs > 180) {
+      this.lastNetPollMs = nowMs;
+      void coop.pollMessages().then((msgs) => {
+        const myName = coop.getPlayerName();
+        for (const m of msgs) {
+          const sender = typeof m["sender"] === "string" ? m["sender"] : "";
+          if (!sender || sender === myName) continue;
+
+          if (m["kind"] === "map_vote" && m["roundId"] === this.voteRoundId && typeof m["optionIdx"] === "number") {
+            this.votesByVoter.set(sender, m["optionIdx"]);
+            this.updateVoteCountsInPlace();
+            continue;
+          }
+
+          if (m["kind"] !== "pose") continue;
+          if (typeof m["x"] !== "number" || typeof m["y"] !== "number") continue;
+          this.remotePeers.set(sender, {
+            sender,
+            x: m["x"],
+            y: m["y"],
+            vx: typeof m["vx"] === "number" ? m["vx"] : 0,
+            vy: typeof m["vy"] === "number" ? m["vy"] : 0,
+            angle: typeof m["angle"] === "number" ? m["angle"] : 0,
+            drifting: Boolean(m["drifting"]),
+            driftIntensity: typeof m["driftIntensity"] === "number" ? m["driftIntensity"] : 0,
+            miniTurboTier: (typeof m["miniTurboTier"] === "number" ? m["miniTurboTier"] : 0) as 0 | 1 | 2 | 3,
+            color: typeof m["color"] === "string" ? m["color"] : "#38bdf8",
+            accent: typeof m["accent"] === "string" ? m["accent"] : "#ffffff",
+            lap: typeof m["lap"] === "number" ? m["lap"] : 1,
+            driftScore: typeof m["driftScore"] === "number" ? m["driftScore"] : 0,
+            updatedAt: nowMs
           });
         }
-      }
-      if (car.boosting) {
-        this.particles.push({
-          x: rearX - cos * 6,
-          y: rearY - sin * 6,
-          vx: -cos * 140 + (Math.random() - 0.5) * 30,
-          vy: -sin * 140 + (Math.random() - 0.5) * 30,
-          radius: 5,
-          alpha: 0.85,
-          color: "#38bdf8",
-          life: 0.22,
-          maxLife: 0.22,
-        });
-      }
-      this.prevRearPos.set(car.id, { lx, ly, rx, ry });
-    }
-
-    // Car-to-car soft bumper collision
-    for (let i = 0; i < this.cars.length; i++) {
-      for (let j = i + 1; j < this.cars.length; j++) {
-        const a = this.cars[i]!;
-        const b = this.cars[j]!;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy);
-        const minD = 30;
-        if (dist > 0.01 && dist < minD) {
-          const nx = dx / dist;
-          const ny = dy / dist;
-          const overlap = (minD - dist) * 0.5;
-          a.x -= nx * overlap;
-          a.y -= ny * overlap;
-          b.x += nx * overlap;
-          b.y += ny * overlap;
-          const relVx = a.vx - b.vx;
-          const relVy = a.vy - b.vy;
-          const sep = relVx * nx + relVy * ny;
-          if (sep > 0) {
-            a.vx -= nx * sep * 0.45;
-            a.vy -= ny * sep * 0.45;
-            b.vx += nx * sep * 0.45;
-            b.vy += ny * sep * 0.45;
-            if (a.isPlayer || b.isPlayer) soundEngine.play("bump");
-          }
+        for (const [k, v] of this.remotePeers.entries()) {
+          if (nowMs - v.updatedAt > 4000) this.remotePeers.delete(k);
         }
-      }
+      });
+    }
+  }
+
+  private async askCoach(prompt: string, compact = false): Promise<void> {
+    if (!prompt.trim() || this.coachLoading) return;
+    this.coachLoading = true;
+    this.coachText = t(this.lang, "coachAsking");
+    if (this.modal === "coach" || this.phase === "finished") {
+      this.renderOverlays();
     }
 
-    // Update particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i]!;
-      p.life -= dt;
-      if (p.life <= 0) {
-        this.particles.splice(i, 1);
+    const prefix = `[Mode:${this.mode} Track:${this.trackId} Weather:${this.weather} Time:${this.timeOfDay} Car:${this.carId} DriftScore:${Math.round(this.player.driftScore)} BestCombo:x${this.player.bestCombo}] `;
+    const res = await coop.ai.chat({
+      model: "0.6B",
+      system_prompt: t(this.lang, "coachPromptSystem"),
+      prompt_prefix: prefix,
+      prompt,
+      restrictions: {
+        language: this.lang,
+        max_tokens: compact ? 80 : 140,
+        max_chars: compact ? 220 : 380,
+        temperature: 0.7
+      }
+    });
+
+    this.coachLoading = false;
+    this.coachText = res.reply?.trim() || "Hold Shift into the Overboost heat zone, then tap E for Shockwave Burst!";
+    this.renderOverlays();
+  }
+
+  private buildOverlayContainers(): void {
+    this.hudEl = document.createElement("div");
+    this.hudEl.className = "hud-layer";
+    this.finishEl = document.createElement("div");
+    this.finishEl.className = "overlay hidden";
+    this.modalEl = document.createElement("div");
+    this.modalEl.className = "overlay hidden";
+
+    this.root.appendChild(this.hudEl);
+    this.root.appendChild(this.finishEl);
+    this.root.appendChild(this.modalEl);
+  }
+
+  private renderOverlays(): void {
+    this.hudEl.classList.toggle("hidden", this.phase === "finished");
+    this.finishEl.classList.toggle("hidden", this.phase !== "finished");
+    this.modalEl.classList.toggle("hidden", this.modal === "none");
+
+    if (this.phase === "warmup" || this.phase === "racing" || this.phase === "countdown") {
+      this.renderHudShell();
+    }
+    if (this.phase === "finished") {
+      this.renderFinish();
+    }
+    if (this.modal !== "none") {
+      this.renderModal();
+    }
+  }
+
+  private renderVoteCardsHtml(): string {
+    const lang = this.lang;
+    const myVote = this.votesByVoter.get(coop.getPlayerName());
+    const counts = this.getVoteCounts();
+    return `
+      <div class="vote-grid">
+        ${this.voteOptions
+          .map((opt) => {
+            const selected = myVote === opt.index;
+            const c = counts[opt.index] ?? 0;
+            const unit = c === 1 ? t(lang, "voteVoteSingular") : t(lang, "voteVotes");
+            return `
+            <button type="button" class="vote-card ${selected ? "selected" : ""}" data-vote-opt="${opt.index}">
+              <canvas class="vote-preview" width="240" height="108" data-preview-opt="${opt.index}"></canvas>
+              <strong style="font-size:12px;">${t(lang, trackNameKey(opt.trackId))}</strong>
+              <div class="vote-meta">
+                <span class="vote-tag">${t(lang, weatherKey(opt.weather))}</span>
+                <span class="vote-tag">${t(lang, timeKey(opt.timeOfDay))}</span>
+              </div>
+              <div class="vote-count-row">
+                <span class="vote-count-pill" data-vote-count="${opt.index}">${c} ${unit}</span>
+                <span data-vote-status="${opt.index}" style="color:var(--accent);">${selected ? t(lang, "voteLocked") : ""}</span>
+              </div>
+            </button>`;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  private mountVoteCards(): void {
+    const container = this.root.querySelector<HTMLElement>("[data-vote-cards]");
+    if (!container) return;
+    container.innerHTML = this.renderVoteCardsHtml();
+    container.querySelectorAll<HTMLCanvasElement>("[data-preview-opt]").forEach((cvs) => {
+      const idx = Number(cvs.dataset["previewOpt"] ?? 0);
+      const opt = this.voteOptions[idx];
+      if (opt) {
+        renderTrackPreviewCanvas(cvs, getTrack(opt.trackId), opt.weather, opt.timeOfDay);
+      }
+    });
+    container.querySelectorAll<HTMLElement>("[data-vote-opt]").forEach((el) => {
+      el.onclick = () => {
+        const idx = Number(el.dataset["voteOpt"] ?? 0);
+        this.castPlayerVote(idx);
+      };
+    });
+  }
+
+  private updateVoteCountsInPlace(): void {
+    const lang = this.lang;
+    const myVote = this.votesByVoter.get(coop.getPlayerName());
+    const counts = this.getVoteCounts();
+    for (const opt of this.voteOptions) {
+      const card = this.root.querySelector<HTMLElement>(`[data-vote-opt="${opt.index}"]`);
+      const countEl = this.root.querySelector<HTMLElement>(`[data-vote-count="${opt.index}"]`);
+      const statusEl = this.root.querySelector<HTMLElement>(`[data-vote-status="${opt.index}"]`);
+      const c = counts[opt.index] ?? 0;
+      const unit = c === 1 ? t(lang, "voteVoteSingular") : t(lang, "voteVotes");
+      if (card) card.classList.toggle("selected", myVote === opt.index);
+      if (countEl) countEl.textContent = `${c} ${unit}`;
+      if (statusEl) statusEl.textContent = myVote === opt.index ? t(lang, "voteLocked") : "";
+    }
+  }
+
+  private renderHudShell(): void {
+    const lang = this.lang;
+    const isWarmup = this.phase === "warmup";
+    this.hudEl.innerHTML = `
+      <div class="hud-top-left">
+        ${
+          isWarmup
+            ? `<div class="hud-pill">
+                <span class="hud-label">${t(lang, "voteWarmupBadge")}</span>
+                <span class="hud-val" style="font-size:14px;">${t(lang, trackNameKey(this.trackId))}</span>
+                <span class="hud-label">${t(lang, weatherKey(this.weather))} · ${t(lang, timeKey(this.timeOfDay))}</span>
+               </div>`
+            : `<div class="hud-pill" id="hud-lap-pill">
+                <span class="hud-label">${t(lang, "hudLap")}</span>
+                <span class="hud-val" id="hud-lap-val">1 / ${this.track.laps}</span>
+               </div>
+               <div class="hud-pill" id="hud-pos-pill">
+                <span class="hud-label">${t(lang, "hudPos")}</span>
+                <span class="hud-val" id="hud-pos-val">1 / ${this.cars.length}</span>
+               </div>
+               <div class="hud-pill">
+                <span class="hud-label">${t(lang, "hudTime")}</span>
+                <span class="hud-val" id="hud-time-val">0:00.0</span>
+               </div>`
+        }
+      </div>
+
+      <div class="hud-top-center">
+        ${
+          isWarmup
+            ? `<div class="warmup-vote-dock">
+                <div class="vote-header">
+                  <strong>${t(lang, "voteTitle")}</strong>
+                  <span style="color:var(--muted);" data-vote-timer>${t(lang, "voteStartsIn")} ${Math.ceil(this.voteTimer)}s</span>
+                </div>
+                <div data-vote-cards></div>
+                <div class="action-row">
+                  <span style="font-size:11px;color:var(--muted);">${t(lang, "voteSubtitle")}</span>
+                  <button type="button" class="primary" id="warmup-launch-btn">${t(lang, "voteNowBtn")}</button>
+                </div>
+               </div>`
+            : `<div class="drift-score-box">
+                <div style="display:flex;flex-direction:column;">
+                  <span class="hud-label">${t(lang, "hudScore")}</span>
+                  <span class="hud-val" id="hud-drift-total">0</span>
+                </div>
+                <div style="display:flex;flex-direction:column;">
+                  <span class="hud-label">${t(lang, "hudCombo")}</span>
+                  <span class="hud-val" id="hud-drift-active">+0</span>
+                </div>
+                <span class="combo-badge" id="hud-combo-badge">x1</span>
+               </div>
+               <div class="turbo-bar-wrap">
+                <span>${t(lang, "hudTurboCharge")}</span>
+                <div class="turbo-track"><div class="turbo-fill" id="hud-turbo-fill"></div></div>
+                <span id="hud-turbo-tier">${t(lang, "tierNone")}</span>
+               </div>`
+        }
+      </div>
+
+      <div class="hud-top-right">
+        ${
+          isWarmup
+            ? `<button type="button" id="hud-btn-weather">${t(lang, "weatherBtn")}: ${t(lang, weatherKey(this.weather))}</button>
+               <button type="button" id="hud-btn-time">${t(lang, "timeBtn")}: ${t(lang, timeKey(this.timeOfDay))}</button>
+               <button type="button" id="hud-btn-garage">${t(lang, "garageBtn")}</button>
+               <button type="button" id="hud-btn-coach">${t(lang, "coachBtn")}</button>
+               <button type="button" id="hud-btn-stats">${t(lang, "statsBtn")}</button>`
+            : `<button type="button" id="hud-btn-menu">${t(lang, "menuBtn")}</button>`
+        }
+        <button type="button" id="hud-btn-mute">${audioEngine.isMuted() ? t(lang, "unmuteBtn") : t(lang, "muteBtn")}</button>
+        <button type="button" class="danger" id="hud-btn-leave">${t(lang, "leaveBtn")}</button>
+      </div>
+
+      <div class="hud-bottom-left">
+        <div class="hud-pill">
+          <div class="gauge-row">
+            <div>
+              <span class="hud-label">${t(lang, "hudSpeed")}</span>
+              <div class="hud-val" id="hud-speed-val">0</div>
+            </div>
+            <div style="text-align:right;">
+              <span class="hud-label">${t(lang, "hudGear")}</span>
+              <div class="hud-val" id="hud-gear-val">1</div>
+            </div>
+          </div>
+          <div class="heat-row" style="margin-top:4px;">
+            <span class="hud-label">${t(lang, "hudNitro")}</span>
+            <span class="nitro-status" id="hud-nitro-status">${t(lang, "nitroBurstReady")}</span>
+          </div>
+          <div class="nitro-cells">
+            <div class="nitro-cell"><div class="nitro-cell-fill" id="hud-nitro-c0"></div></div>
+            <div class="nitro-cell"><div class="nitro-cell-fill" id="hud-nitro-c1"></div></div>
+            <div class="nitro-cell"><div class="nitro-cell-fill" id="hud-nitro-c2"></div></div>
+          </div>
+          <div class="heat-row">
+            <span class="hud-label">${t(lang, "hudHeat")}</span>
+            <div class="heat-track"><div class="heat-fill" id="hud-heat-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      ${isWarmup ? `<div class="hud-bottom-center">${t(lang, "controlsHint")}</div>` : ""}
+
+      <div class="countdown-banner ${this.phase === "countdown" ? "" : "hidden"}" id="hud-countdown">3</div>
+    `;
+
+    if (isWarmup) {
+      this.mountVoteCards();
+      this.hudEl.querySelector<HTMLElement>("#warmup-launch-btn")?.addEventListener("click", () => {
+        this.launchWinningVotedMap();
+      });
+    }
+    this.renderHudControls();
+    this.updateHud();
+  }
+
+  private renderHudControls(): void {
+    const muteBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-mute");
+    if (muteBtn) {
+      muteBtn.textContent = audioEngine.isMuted() ? t(this.lang, "unmuteBtn") : t(this.lang, "muteBtn");
+      muteBtn.onclick = () => {
+        audioEngine.setMuted(!audioEngine.isMuted());
+        this.renderHudControls();
+      };
+    }
+
+    const leaveBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-leave");
+    if (leaveBtn) leaveBtn.onclick = () => coop.leave();
+
+    const menuBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-menu");
+    if (menuBtn) menuBtn.onclick = () => this.returnToWarmup();
+
+    const weatherBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-weather");
+    if (weatherBtn) {
+      weatherBtn.onclick = () => {
+        const nextIdx = (ALL_WEATHERS.indexOf(this.weather) + 1) % ALL_WEATHERS.length;
+        this.weather = ALL_WEATHERS[nextIdx]!;
+        this.renderHudShell();
+      };
+    }
+
+    const timeBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-time");
+    if (timeBtn) {
+      timeBtn.onclick = () => {
+        const nextIdx = (ALL_TIMES.indexOf(this.timeOfDay) + 1) % ALL_TIMES.length;
+        this.timeOfDay = ALL_TIMES[nextIdx]!;
+        this.renderHudShell();
+      };
+    }
+
+    const garageBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-garage");
+    if (garageBtn) {
+      garageBtn.onclick = () => {
+        this.modal = "garage";
+        this.renderOverlays();
+      };
+    }
+
+    const coachBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-coach");
+    if (coachBtn) {
+      coachBtn.onclick = () => {
+        this.modal = "coach";
+        this.renderOverlays();
+      };
+    }
+
+    const statsBtn = this.hudEl.querySelector<HTMLButtonElement>("#hud-btn-stats");
+    if (statsBtn) {
+      statsBtn.onclick = () => {
+        this.modal = "stats";
+        this.renderOverlays();
+      };
+    }
+  }
+
+  private updateCountdownBanner(): void {
+    const el = this.hudEl.querySelector<HTMLElement>("#hud-countdown");
+    if (!el) return;
+    el.classList.toggle("hidden", this.phase !== "countdown");
+    const val = Math.ceil(this.countdownTimer);
+    el.textContent = val >= 1 ? String(val) : t(this.lang, "countdownGo");
+  }
+
+  private updateHud(): void {
+    const p = this.player;
+    const lapPill = this.hudEl.querySelector<HTMLElement>("#hud-lap-pill");
+    const posPill = this.hudEl.querySelector<HTMLElement>("#hud-pos-pill");
+    if (lapPill) lapPill.classList.toggle("hidden", this.mode === "drift");
+    if (posPill) posPill.classList.toggle("hidden", this.mode === "drift" || this.cars.length <= 1);
+
+    const lapVal = this.hudEl.querySelector("#hud-lap-val");
+    if (lapVal) lapVal.textContent = `${Math.min(this.track.laps, p.lap)} / ${this.track.laps}`;
+
+    const posVal = this.hudEl.querySelector("#hud-pos-val");
+    if (posVal) {
+      const sorted = [...this.cars].sort((a, b) => b.totalProgress - a.totalProgress);
+      const pos = sorted.findIndex((c) => c.id === p.id) + 1;
+      posVal.textContent = `${pos} / ${this.cars.length}`;
+    }
+
+    const timeVal = this.hudEl.querySelector("#hud-time-val");
+    if (timeVal) {
+      const shown =
+        this.mode === "drift"
+          ? Math.max(0, DRIFT_ATTACK_DURATION_MS - this.raceElapsedMs)
+          : this.raceElapsedMs;
+      timeVal.textContent = formatTimeMs(shown);
+    }
+
+    const totalEl = this.hudEl.querySelector("#hud-drift-total");
+    if (totalEl) totalEl.textContent = Math.round(p.driftScore).toLocaleString();
+
+    const activeEl = this.hudEl.querySelector("#hud-drift-active");
+    if (activeEl) activeEl.textContent = `+${Math.round(p.activeDrift).toLocaleString()}`;
+
+    const comboBadge = this.hudEl.querySelector("#hud-combo-badge");
+    if (comboBadge) {
+      comboBadge.textContent = `x${p.combo}`;
+      comboBadge.classList.toggle("active", p.drifting && p.combo > 1);
+    }
+
+    const turboFill = this.hudEl.querySelector<HTMLElement>("#hud-turbo-fill");
+    const turboTier = this.hudEl.querySelector<HTMLElement>("#hud-turbo-tier");
+    if (turboFill && turboTier) {
+      const pct = Math.min(100, (p.driftCharge / 2.95) * 100);
+      turboFill.style.width = `${pct.toFixed(1)}%`;
+      const tierCol =
+        p.miniTurboTier === 3
+          ? "#d946ef"
+          : p.miniTurboTier === 2
+            ? "#f59e0b"
+            : p.miniTurboTier === 1
+              ? "#38bdf8"
+              : "#64748b";
+      turboFill.style.background = tierCol;
+      const tierKey =
+        p.miniTurboTier === 3
+          ? "tier3"
+          : p.miniTurboTier === 2
+            ? "tier2"
+            : p.miniTurboTier === 1
+              ? "tier1"
+              : "tierNone";
+      turboTier.textContent = t(this.lang, tierKey);
+      turboTier.style.color = tierCol;
+    }
+
+    const speedEl = this.hudEl.querySelector("#hud-speed-val");
+    if (speedEl) speedEl.textContent = String(Math.round(Math.hypot(p.vx, p.vy) * 0.36));
+
+    const gearEl = this.hudEl.querySelector("#hud-gear-val");
+    if (gearEl) gearEl.textContent = String(p.gear);
+
+    for (let i = 0; i < 3; i++) {
+      const cell = this.hudEl.querySelector<HTMLElement>(`#hud-nitro-c${i}`);
+      if (!cell) continue;
+      const fill = Math.max(0, Math.min(100, p.nitro - i * 100));
+      cell.style.width = `${fill.toFixed(1)}%`;
+    }
+
+    const heatEl = this.hudEl.querySelector<HTMLElement>("#hud-heat-fill");
+    if (heatEl) {
+      heatEl.style.width = `${Math.round(p.nitroHeat)}%`;
+      heatEl.style.background = p.nitroOverheated
+        ? "#ef4444"
+        : p.nitroHeat >= 55
+          ? "#facc15"
+          : "#38bdf8";
+    }
+
+    const statusEl = this.hudEl.querySelector<HTMLElement>("#hud-nitro-status");
+    if (statusEl) {
+      statusEl.className = "nitro-status";
+      if (p.nitroOverheated) {
+        statusEl.classList.add("overheat");
+        statusEl.textContent = t(this.lang, "nitroOverheat");
+      } else if (p.overboosting) {
+        statusEl.classList.add("overboost");
+        statusEl.textContent = t(this.lang, "nitroOverboost");
+      } else if (p.nitro >= 100) {
+        statusEl.textContent = t(this.lang, "nitroBurstReady");
       } else {
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.radius += dt * 14;
+        statusEl.textContent = `${Math.floor(p.nitro / 100)} / 3`;
       }
-    }
-
-    const player = this.cars[0];
-    if (player) {
-      const lookX = player.x + player.vx * 0.16;
-      const lookY = player.y + player.vy * 0.16;
-      this.camX += (lookX - this.camX) * Math.min(1, dt * 8);
-      this.camY += (lookY - this.camY) * Math.min(1, dt * 8);
-    }
-
-    this.hudTick += dt;
-    if (this.hudTick >= 0.08) {
-      this.hudTick = 0;
-      this.emitHud();
     }
   }
 
-  private getStandings(): CarState[] {
-    return [...this.cars].sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
-      if (a.finished) return -1;
-      if (b.finished) return 1;
-      return b.totalProgress - a.totalProgress;
+  private renderFinish(): void {
+    const lang = this.lang;
+    const title = t(lang, this.mode === "race" ? "finishTitleRace" : "finishTitleDrift");
+    this.finishEl.innerHTML = `
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="brand-title">${title}</h2>
+          ${this.finishNewRecord ? `<span class="combo-badge">${t(lang, "finishNewRecord")}</span>` : ""}
+        </div>
+
+        <div class="list-box" style="max-height:none;">
+          ${
+            this.mode === "race"
+              ? `<div class="list-item"><span>${t(lang, "finishPlace")}</span><strong>#${this.finishPlacement} / ${this.cars.length}</strong></div>
+                 <div class="list-item"><span>${t(lang, "finishTime")}</span><strong>${formatTimeMs(this.player.finishTime)}</strong></div>
+                 <div class="list-item"><span>${t(lang, "finishBestLap")}</span><strong>${this.player.bestLapMs ? formatTimeMs(this.player.bestLapMs) : "--"}</strong></div>`
+              : ""
+          }
+          <div class="list-item"><span>${t(lang, "finishDriftScore")}</span><strong>${Math.round(this.player.driftScore).toLocaleString()}</strong></div>
+          <div class="list-item"><span>${t(lang, "finishBestCombo")}</span><strong>x${this.player.bestCombo}</strong></div>
+        </div>
+
+        ${this.coachText ? `<div class="coach-reply">${this.coachText}</div>` : ""}
+
+        <div class="vote-header">
+          <strong>${t(lang, "voteTitle")}</strong>
+          <span style="color:var(--muted);" data-vote-timer>${t(lang, "voteStartsIn")} ${Math.ceil(this.voteTimer)}s</span>
+        </div>
+        <div data-vote-cards></div>
+
+        <div class="action-row">
+          <div class="action-group">
+            <button type="button" class="primary" data-fin="vote-go">${t(lang, "voteNowBtn")}</button>
+            <button type="button" data-fin="retry">${t(lang, "retryBtn")}</button>
+            <button type="button" data-fin="warmup">${t(lang, "menuBtn")}</button>
+          </div>
+          <button type="button" class="danger" data-fin="leave">${t(lang, "leaveBtn")}</button>
+        </div>
+      </div>
+    `;
+
+    this.mountVoteCards();
+    this.finishEl.querySelector<HTMLElement>('[data-fin="vote-go"]')!.onclick = () =>
+      this.launchWinningVotedMap();
+    this.finishEl.querySelector<HTMLElement>('[data-fin="retry"]')!.onclick = () => this.startSession();
+    this.finishEl.querySelector<HTMLElement>('[data-fin="warmup"]')!.onclick = () => this.returnToWarmup();
+    this.finishEl.querySelector<HTMLElement>('[data-fin="leave"]')!.onclick = () => coop.leave();
+  }
+
+  private renderModal(): void {
+    const lang = this.lang;
+    if (this.modal === "garage") {
+      const playerName = coop.getPlayerName();
+      const cars = Object.values(CAR_SPECS);
+      this.modalEl.innerHTML = `
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="brand-title">${t(lang, "garageBtn")} · ${t(lang, "title")}</h2>
+            </div>
+            <div class="player-badge">
+              <span>${t(lang, "playerLabel")}:</span>
+              <input type="text" readonly disabled value="${playerName.replace(/"/g, "&quot;")}" />
+            </div>
+          </div>
+
+          <div class="seg-row">
+            <button type="button" class="choice-card ${this.mode === "race" ? "selected" : ""}" data-mode="race">
+              <strong>${t(lang, "modeRace")}</strong>
+            </button>
+            <button type="button" class="choice-card ${this.mode === "drift" ? "selected" : ""}" data-mode="drift">
+              <strong>${t(lang, "modeDrift")}</strong>
+            </button>
+          </div>
+
+          <div>
+            <div class="section-label">${t(lang, "carLabel")}</div>
+            <div class="seg-row">
+              ${cars
+                .map(
+                  (c) => `
+                <button type="button" class="choice-card ${this.carId === c.id ? "selected" : ""}" data-car="${c.id}">
+                  <div class="car-swatch" style="background: ${c.color};"></div>
+                  <strong>${c.name}</strong>
+                  <div class="mini-stat"><span>${t(lang, "statSpeed")}</span><div class="mini-bar"><div style="width:${c.statSpeed}%"></div></div></div>
+                  <div class="mini-stat"><span>${t(lang, "statDrift")}</span><div class="mini-bar"><div style="width:${c.statDrift}%"></div></div></div>
+                  <div class="mini-stat"><span>${t(lang, "statControl")}</span><div class="mini-bar"><div style="width:${c.statControl}%"></div></div></div>
+                </button>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="action-row">
+            <button type="button" class="primary" data-close="1">${t(lang, "close")}</button>
+          </div>
+        </div>
+      `;
+      this.modalEl.querySelectorAll<HTMLElement>("[data-mode]").forEach((el) => {
+        el.onclick = () => {
+          this.mode = el.dataset["mode"] as GameMode;
+          this.setupGrid(false);
+          this.saveStats();
+          this.renderModal();
+        };
+      });
+      this.modalEl.querySelectorAll<HTMLElement>("[data-car]").forEach((el) => {
+        el.onclick = () => {
+          this.carId = el.dataset["car"] as CarSpecId;
+          const spec = CAR_SPECS[this.carId];
+          this.player.specId = this.carId;
+          this.player.color = spec.color;
+          this.player.accent = spec.accent;
+          this.saveStats();
+          this.renderModal();
+        };
+      });
+    } else if (this.modal === "coach") {
+      this.modalEl.innerHTML = `
+        <div class="modal-panel">
+          <div class="panel-header">
+            <strong>${t(lang, "coachBtn")}</strong>
+            <button type="button" data-close="1">${t(lang, "close")}</button>
+          </div>
+          <div class="action-group">
+            <button type="button" data-q="1">${t(lang, "coachQuick1")}</button>
+            <button type="button" data-q="2">${t(lang, "coachQuick2")}</button>
+            <button type="button" data-q="3">${t(lang, "coachQuick3")}</button>
+          </div>
+          <div class="action-group">
+            <input class="text-input" id="coach-input" placeholder="${t(lang, "coachPlaceholder")}" />
+            <button type="button" class="primary" id="coach-send">${t(lang, "coachSend")}</button>
+          </div>
+          ${this.coachText ? `<div class="coach-reply">${this.coachText}</div>` : ""}
+        </div>
+      `;
+      this.modalEl.querySelector<HTMLElement>('[data-q="1"]')!.onclick = () =>
+        void this.askCoach(t(lang, "coachQuick1"));
+      this.modalEl.querySelector<HTMLElement>('[data-q="2"]')!.onclick = () =>
+        void this.askCoach(t(lang, "coachQuick2"));
+      this.modalEl.querySelector<HTMLElement>('[data-q="3"]')!.onclick = () =>
+        void this.askCoach(t(lang, "coachQuick3"));
+      this.modalEl.querySelector<HTMLElement>("#coach-send")!.onclick = () => {
+        const inp = this.modalEl.querySelector<HTMLInputElement>("#coach-input");
+        if (inp?.value.trim()) void this.askCoach(inp.value.trim());
+      };
+    } else if (this.modal === "stats") {
+      this.modalEl.innerHTML = `
+        <div class="modal-panel">
+          <div class="panel-header">
+            <strong>${t(lang, "statsTitle")}</strong>
+            <button type="button" data-close="1">${t(lang, "close")}</button>
+          </div>
+          <div class="list-box" style="max-height:none;">
+            <div class="list-item"><span>${t(lang, "statsBestScore")}</span><strong>${this.stats.bestDriftScore.toLocaleString()}</strong></div>
+            <div class="list-item"><span>${t(lang, "statsBestCombo")}</span><strong>x${this.stats.bestCombo}</strong></div>
+            <div class="list-item"><span>${t(lang, "statsBestLap")}</span><strong>${this.stats.bestLapMs ? formatTimeMs(this.stats.bestLapMs) : "--"}</strong></div>
+            <div class="list-item"><span>${t(lang, "statsTotalPts")}</span><strong>${this.stats.totalDriftPoints.toLocaleString()}</strong></div>
+            <div class="list-item"><span>${t(lang, "statsRaces")}</span><strong>${this.stats.racesCompleted}</strong></div>
+            <div class="list-item"><span>${t(lang, "statsWins")}</span><strong>${this.stats.racesWon}</strong></div>
+          </div>
+          <div class="action-row">
+            <button type="button" class="danger" id="stats-clear-btn">${t(lang, "statsClear")}</button>
+          </div>
+        </div>
+      `;
+      this.modalEl.querySelector<HTMLElement>("#stats-clear-btn")!.onclick = async () => {
+        this.stats = { ...DEFAULT_STATS };
+        await coop.data.delete("stats");
+        this.renderModal();
+      };
+    }
+
+    this.modalEl.querySelector<HTMLElement>("[data-close]")?.addEventListener("click", () => {
+      this.modal = "none";
+      this.renderOverlays();
     });
-  }
-
-  private emitHud(): void {
-    const standings = this.getStandings();
-    const player = this.cars[0];
-    const pos = player ? standings.findIndex((c) => c.id === player.id) + 1 : 1;
-    const speedKmh = player ? Math.round(Math.hypot(player.vx, player.vy) * 0.42) : 0;
-
-    this.callbacks.onHud({
-      phase: this.phase,
-      countdown: Math.max(0, Math.ceil(this.countdownTimer)),
-      position: pos,
-      totalCars: this.cars.length,
-      lap: Math.min(TOTAL_LAPS, (player?.lap ?? 0) + 1),
-      totalLaps: TOTAL_LAPS,
-      speedKmh,
-      nitro: Math.round(player?.nitro ?? 100),
-      driftScore: Math.round(player?.driftScore ?? 0),
-      activeDrift: Math.round(player?.activeDrift ?? 0),
-      driftMultiplier: player?.driftMultiplier ?? 1,
-      drifting: Boolean(player?.drifting),
-      engineerMsg: this.engineerMsg,
-      podium: standings.map((c) => ({
-        name: c.name,
-        isPlayer: c.isPlayer,
-        finishTime: c.finishTime,
-        driftScore: c.driftScore,
-        color: c.color,
-      })),
-    });
-  }
-
-  private render(): void {
-    const ctx = this.ctx;
-    const w = this.width;
-    const h = this.height;
-    const isLight = this.theme.mode === "light";
-
-    ctx.fillStyle = isLight ? "#cde2c0" : "#122119";
-    ctx.fillRect(0, 0, w, h);
-
-    ctx.save();
-    ctx.translate(w / 2 - this.camX, h / 2 - this.camY);
-
-    this.renderTrack(ctx);
-
-    // Skid marks
-    ctx.lineWidth = 4;
-    for (const s of this.skids) {
-      ctx.strokeStyle = `rgba(15, 23, 42, ${s.alpha})`;
-      ctx.beginPath();
-      ctx.moveTo(s.x1, s.y1);
-      ctx.lineTo(s.x2, s.y2);
-      ctx.stroke();
-    }
-
-    // Particles
-    for (const p of this.particles) {
-      const a = (p.life / p.maxLife) * p.alpha;
-      ctx.fillStyle = p.color;
-      ctx.globalAlpha = a;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-
-    // Cars
-    for (const car of this.cars) {
-      this.renderCar(ctx, car);
-    }
-
-    ctx.restore();
-
-    // Minimap bottom-right
-    this.renderMinimap(ctx, w, h);
-  }
-
-  private renderTrack(ctx: CanvasRenderingContext2D): void {
-    const pts = this.track.samples;
-    if (pts.length === 0) return;
-
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-
-    // Outer gravel / barrier border
-    ctx.beginPath();
-    ctx.moveTo(pts[0]!.x, pts[0]!.y);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]!.x, pts[i]!.y);
-    ctx.closePath();
-    ctx.strokeStyle = "#475569";
-    ctx.lineWidth = this.track.roadWidth + 44;
-    ctx.stroke();
-
-    // Red/white curb stripe
-    ctx.strokeStyle = "#ef4444";
-    ctx.lineWidth = this.track.roadWidth + 14;
-    ctx.stroke();
-
-    ctx.save();
-    ctx.setLineDash([28, 28]);
-    ctx.strokeStyle = "#f8fafc";
-    ctx.lineWidth = this.track.roadWidth + 14;
-    ctx.stroke();
-    ctx.restore();
-
-    // Main asphalt
-    ctx.strokeStyle = "#1e293b";
-    ctx.lineWidth = this.track.roadWidth;
-    ctx.stroke();
-
-    // Center dashed lane line
-    ctx.save();
-    ctx.setLineDash([26, 26]);
-    ctx.strokeStyle = "rgba(248, 250, 252, 0.25)";
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    ctx.restore();
-
-    // Checkered Start/Finish Line
-    const s0 = pts[0]!;
-    ctx.save();
-    ctx.translate(s0.x, s0.y);
-    ctx.rotate(Math.atan2(s0.ty, s0.tx));
-    const halfW = this.track.roadWidth / 2;
-    const sq = 16;
-    const cols = Math.floor(this.track.roadWidth / sq);
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < cols; c++) {
-        ctx.fillStyle = (r + c) % 2 === 0 ? "#ffffff" : "#0f172a";
-        ctx.fillRect(-sq + r * sq, -halfW + c * sq, sq, sq);
-      }
-    }
-    ctx.restore();
-  }
-
-  private renderCar(ctx: CanvasRenderingContext2D, car: CarState): void {
-    ctx.save();
-    ctx.translate(car.x, car.y);
-    ctx.rotate(car.angle);
-
-    // Shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-    ctx.fillRect(-18, -11, 38, 26);
-
-    // Front steerable wheels
-    ctx.fillStyle = "#0f172a";
-    for (const wy of [-11, 9]) {
-      ctx.save();
-      ctx.translate(10, wy);
-      ctx.rotate(car.steerAngle);
-      ctx.fillRect(-5, -2.5, 10, 5);
-      ctx.restore();
-      ctx.fillRect(-15, wy - 2.5, 10, 5);
-    }
-
-    // Chassis
-    ctx.fillStyle = car.color;
-    ctx.beginPath();
-    ctx.roundRect(-20, -10, 40, 20, 5);
-    ctx.fill();
-
-    // Racing stripe
-    ctx.fillStyle = car.accent;
-    ctx.fillRect(-18, -2.5, 36, 5);
-
-    // Windshield
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(-4, -7.5, 14, 15);
-    ctx.fillStyle = "rgba(148, 163, 184, 0.45)";
-    ctx.fillRect(2, -6.5, 7, 13);
-
-    // Rear spoiler
-    ctx.fillStyle = "#111827";
-    ctx.fillRect(-21, -11, 4, 22);
-
-    // Headlights
-    ctx.fillStyle = "#fef08a";
-    ctx.fillRect(18, -8, 3, 4);
-    ctx.fillRect(18, 4, 3, 4);
-
-    ctx.restore();
-
-    // Name tag above car
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "700 11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(car.name, car.x, car.y - 20);
-  }
-
-  private renderMinimap(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    const size = 148;
-    const x0 = w - size - 16;
-    const y0 = h - size - 16;
-
-    ctx.save();
-    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.4)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(x0, y0, size, size, 10);
-    ctx.fill();
-    ctx.stroke();
-
-    const scale = (size - 28) / 2600;
-    const cx = x0 + size / 2;
-    const cy = y0 + size / 2;
-
-    const pts = this.track.samples;
-    if (pts.length > 0) {
-      ctx.beginPath();
-      ctx.moveTo(cx + pts[0]!.x * scale, cy + pts[0]!.y * scale);
-      for (let i = 2; i < pts.length; i += 2) {
-        ctx.lineTo(cx + pts[i]!.x * scale, cy + pts[i]!.y * scale);
-      }
-      ctx.closePath();
-      ctx.strokeStyle = "#64748b";
-      ctx.lineWidth = 5;
-      ctx.stroke();
-    }
-
-    for (const car of this.cars) {
-      ctx.beginPath();
-      ctx.arc(cx + car.x * scale, cy + car.y * scale, car.isPlayer ? 4.5 : 3, 0, Math.PI * 2);
-      ctx.fillStyle = car.isPlayer ? "#22c55e" : car.color;
-      ctx.fill();
-    }
-
-    ctx.restore();
   }
 }

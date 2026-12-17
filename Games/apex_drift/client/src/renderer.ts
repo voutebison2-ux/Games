@@ -1,5 +1,6 @@
+import * as THREE from "three";
 import { t } from "./i18n";
-import { getMaterialPatterns } from "./textures";
+import { createWorldTextures, type WorldTextures } from "./textures3d";
 import { sampleTerrainHeight } from "./tracks";
 import type {
   BuildingDef,
@@ -10,7 +11,6 @@ import type {
   MiniTurboTier,
   RaceTrack,
   RemotePeerState,
-  StreetProp,
   ThemePalette,
   TimeOfDay,
   WeatherKind
@@ -19,8 +19,10 @@ import type {
 interface SmokeParticle {
   x: number;
   y: number;
+  z: number;
   vx: number;
   vy: number;
+  vz: number;
   radius: number;
   maxLife: number;
   life: number;
@@ -30,8 +32,10 @@ interface SmokeParticle {
 interface SparkParticle {
   x: number;
   y: number;
+  z: number;
   vx: number;
   vy: number;
+  vz: number;
   life: number;
   maxLife: number;
   color: string;
@@ -40,6 +44,7 @@ interface SparkParticle {
 interface FloatingCallout {
   x: number;
   y: number;
+  z: number;
   vy: number;
   text: string;
   color: string;
@@ -50,7 +55,7 @@ interface FloatingCallout {
 
 interface ShockwaveRing {
   x: number;
-  y: number;
+  z: number;
   radius: number;
   maxRadius: number;
   life: number;
@@ -67,7 +72,7 @@ interface RainDrop {
 
 interface PuddleSplash {
   x: number;
-  y: number;
+  z: number;
   r: number;
   life: number;
   maxLife: number;
@@ -83,14 +88,22 @@ interface FogPuff {
 
 interface WheelPair {
   lx: number;
-  ly: number;
+  lz: number;
   rx: number;
-  ry: number;
+  rz: number;
 }
 
-interface Vec2 {
-  x: number;
-  y: number;
+interface CarVisual {
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  frontWheels: [THREE.Mesh, THREE.Mesh];
+  spoiler: THREE.Mesh;
+  tailMat: THREE.MeshBasicMaterial;
+  flameL: THREE.Mesh;
+  flameR: THREE.Mesh;
+  headLightCone: THREE.Mesh;
+  spotLight: THREE.SpotLight;
+  spotTarget: THREE.Object3D;
 }
 
 const TIER_COLORS: Record<MiniTurboTier, string> = {
@@ -101,12 +114,12 @@ const TIER_COLORS: Record<MiniTurboTier, string> = {
 };
 
 const BIOME_BG_COLOR: Record<GroundMaterial, string> = {
-  concrete: "#474d59",
-  grass: "#2b3d26",
-  water: "#10283d",
-  urban_dark: "#161924",
-  sand: "#6c5840",
-  tarmac: "#363c46"
+  concrete: "#525866",
+  grass: "#2b4528",
+  water: "#0f2942",
+  urban_dark: "#181c28",
+  sand: "#7a6347",
+  tarmac: "#3b424d"
 };
 
 function shadeHex(hex: string, factor: number): string {
@@ -118,7 +131,7 @@ function shadeHex(hex: string, factor: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-function getFootprintCorners(x: number, y: number, w: number, h: number, rot: number): Vec2[] {
+function footprintCorners(x: number, y: number, w: number, h: number, rot: number): Array<{ x: number; y: number }> {
   const hw = w * 0.5;
   const hh = h * 0.5;
   const ca = Math.cos(rot);
@@ -152,7 +165,7 @@ export function renderTrackPreviewCanvas(
     if (p.y < minY) minY = p.y;
     if (p.y > maxY) maxY = p.y;
   }
-  const pad = track.roadWidth + 260;
+  const pad = track.roadWidth + 240;
   minX -= pad;
   maxX += pad;
   minY -= pad;
@@ -164,33 +177,32 @@ export function renderTrackPreviewCanvas(
   const worldCenterX = (minX + maxX) * 0.5;
   const worldCenterY = (minY + maxY) * 0.5;
 
-  const toScreen = (wx: number, wy: number): Vec2 => ({
+  const toScreen = (wx: number, wy: number): { x: number; y: number } => ({
     x: w * 0.5 + (wx - worldCenterX) * scale,
     y: h * 0.5 + (wy - worldCenterY) * scale
   });
 
-  // Base biome fill
+  // Biome backdrop
   ctx.fillStyle = BIOME_BG_COLOR[track.groundMaterial];
   ctx.fillRect(0, 0, w, h);
 
-  // Elevation contour hint for canyon/touge
+  // Subtle contour shading
   if (track.heightAmplitude >= 25) {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
-    for (let gx = 0; gx < w; gx += 28) {
-      for (let gy = 0; gy < h; gy += 28) {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+    for (let gx = 0; gx < w; gx += 22) {
+      for (let gy = 0; gy < h; gy += 22) {
         const wx = worldCenterX + (gx - w * 0.5) / scale;
         const wy = worldCenterY + (gy - h * 0.5) / scale;
-        const elev = sampleTerrainHeight(track, wx, wy);
-        if (elev > 14) {
+        if (sampleTerrainHeight(track, wx, wy) > 12) {
           ctx.beginPath();
-          ctx.arc(gx, gy, 16, 0, Math.PI * 2);
+          ctx.arc(gx, gy, 14, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
   }
 
-  // Track road ribbon
+  // Sidewalk & road ribbon
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
@@ -202,20 +214,24 @@ export function renderTrackPreviewCanvas(
   }
   ctx.closePath();
 
+  ctx.strokeStyle = "#9da39a";
+  ctx.lineWidth = Math.max(7, (track.roadWidth + 70) * scale);
+  ctx.stroke();
+
   ctx.strokeStyle = track.palette.curbA;
-  ctx.lineWidth = Math.max(5, track.roadWidth * scale + 3);
+  ctx.lineWidth = Math.max(5.5, track.roadWidth * scale + 2.5);
   ctx.stroke();
 
-  ctx.strokeStyle = weather === "rain" || weather === "storm" ? "#151a24" : track.palette.asphalt;
-  ctx.lineWidth = Math.max(3.5, track.roadWidth * scale);
+  ctx.strokeStyle = weather === "rain" || weather === "storm" ? "#151a24" : "#272c36";
+  ctx.lineWidth = Math.max(4, track.roadWidth * scale);
   ctx.stroke();
 
-  ctx.strokeStyle = track.palette.line;
+  ctx.strokeStyle = "#facc15";
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
 
-  // Miniature 2.5D extruded GTA buildings (sorted farthest from preview center first)
+  // Miniature 3D perspective buildings
   const sorted = [...track.buildings].sort((a, b) => {
     const da = (a.x - worldCenterX) * (a.x - worldCenterX) + (a.y - worldCenterY) * (a.y - worldCenterY);
     const db = (b.x - worldCenterX) * (b.x - worldCenterX) + (b.y - worldCenterY) * (b.y - worldCenterY);
@@ -224,28 +240,27 @@ export function renderTrackPreviewCanvas(
 
   const cx = w * 0.5;
   const cy = h * 0.5;
-  const ambient = timeOfDay === "day" ? 1.1 : timeOfDay === "sunset" ? 0.94 : 0.78;
+  const ambient = timeOfDay === "day" ? 1.15 : timeOfDay === "sunset" ? 0.96 : 0.82;
 
   for (const b of sorted) {
-    const baseWorld = getFootprintCorners(b.x, b.y, b.w, b.h, b.rot);
-    const base = baseWorld.map((p) => toScreen(p.x, p.y));
-    const ext = 1 + b.height * 0.00085;
+    const base = footprintCorners(b.x, b.y, b.w, b.h, b.rot).map((p) => toScreen(p.x, p.y));
+    const ext = 1 + b.height * 0.0011;
     const roof = base.map((p) => ({
       x: cx + (p.x - cx) * ext,
       y: cy + (p.y - cy) * ext
     }));
 
     // Shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
+    ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
     ctx.beginPath();
-    ctx.moveTo(base[0]!.x + 2, base[0]!.y + 2);
-    ctx.lineTo(base[1]!.x + 2, base[1]!.y + 2);
-    ctx.lineTo(base[2]!.x + 2, base[2]!.y + 2);
-    ctx.lineTo(base[3]!.x + 2, base[3]!.y + 2);
+    ctx.moveTo(base[0]!.x + 2.5, base[0]!.y + 2.5);
+    ctx.lineTo(base[1]!.x + 2.5, base[1]!.y + 2.5);
+    ctx.lineTo(base[2]!.x + 2.5, base[2]!.y + 2.5);
+    ctx.lineTo(base[3]!.x + 2.5, base[3]!.y + 2.5);
     ctx.closePath();
     ctx.fill();
 
-    // Camera-facing walls
+    // Extruded walls
     for (let i = 0; i < 4; i++) {
       const p0 = base[i]!;
       const p1 = base[(i + 1) % 4]!;
@@ -257,7 +272,7 @@ export function renderTrackPreviewCanvas(
 
       const r0 = roof[i]!;
       const r1 = roof[(i + 1) % 4]!;
-      ctx.fillStyle = shadeHex(b.baseColor, 0.8 * ambient);
+      ctx.fillStyle = shadeHex(b.style === "skyscraper" ? "#8a5a2b" : b.baseColor, 0.85 * ambient);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
@@ -276,15 +291,15 @@ export function renderTrackPreviewCanvas(
     ctx.lineTo(roof[3]!.x, roof[3]!.y);
     ctx.closePath();
     ctx.fill();
-
-    if (timeOfDay === "night" || b.style === "neon_tower" || b.style === "casino") {
-      ctx.strokeStyle = b.accentColor;
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-    }
+    ctx.strokeStyle =
+      timeOfDay === "night" || b.style === "neon_tower" || b.style === "casino"
+        ? b.accentColor
+        : "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
   }
 
-  // Time-of-day & Weather atmospheric wash on preview
+  // Time-of-Day & Weather atmospheric pass
   if (timeOfDay === "sunset") {
     const grad = ctx.createLinearGradient(0, 0, w, h);
     grad.addColorStop(0, "rgba(249, 115, 22, 0.2)");
@@ -297,31 +312,51 @@ export function renderTrackPreviewCanvas(
   }
 
   if (weather === "rain" || weather === "storm") {
-    ctx.strokeStyle = "rgba(186, 230, 253, 0.38)";
+    ctx.strokeStyle = "rgba(186, 230, 253, 0.44)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let i = 0; i < 24; i++) {
-      const rx = ((i * 47) % w);
-      const ry = ((i * 29) % h);
+    for (let i = 0; i < 28; i++) {
+      const rx = (i * 41) % w;
+      const ry = (i * 27) % h;
       ctx.moveTo(rx, ry);
       ctx.lineTo(rx - 4, ry + 11);
     }
     ctx.stroke();
   } else if (weather === "fog") {
-    ctx.fillStyle = "rgba(215, 225, 238, 0.22)";
+    ctx.fillStyle = "rgba(215, 225, 238, 0.25)";
     ctx.fillRect(0, 0, w, h);
   }
 }
 
 export class DriftRenderer {
-  private skidCanvas: HTMLCanvasElement;
-  private skidCtx: CanvasRenderingContext2D;
-  private lightCanvas: HTMLCanvasElement;
-  private lightCtx: CanvasRenderingContext2D;
+  private container: HTMLElement;
+  private webglRenderer: THREE.WebGLRenderer;
+  private overlayCanvas: HTMLCanvasElement;
+  private overlayCtx: CanvasRenderingContext2D;
 
-  private skidMinX = 0;
-  private skidMinY = 0;
-  private skidScale = 1;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private textures: WorldTextures;
+
+  private hemiLight: THREE.HemisphereLight;
+  private dirLight: THREE.DirectionalLight;
+
+  private trackGroup: THREE.Group;
+  private roadMat!: THREE.MeshStandardMaterial;
+  private buildingMatCache: THREE.Material[] = [];
+  private boostPadMeshes: THREE.Mesh[] = [];
+  private clipZoneMeshes = new Map<string, { mesh: THREE.Mesh; baseColor: number }>();
+  private clipFlashUntil = new Map<string, number>();
+
+  private carVisuals = new Map<string, CarVisual>();
+  private peerMeshes = new Map<string, THREE.Group>();
+
+  // Ring-buffer 3D skid marks
+  private readonly maxSkids = 2400;
+  private skidWriteIdx = 0;
+  private skidMesh!: THREE.Mesh;
+  private skidPositions!: Float32Array;
+  private skidColors!: Float32Array;
   private prevWheels = new Map<string, WheelPair>();
 
   private smoke: SmokeParticle[] = [];
@@ -331,40 +366,100 @@ export class DriftRenderer {
   private splashes: PuddleSplash[] = [];
   private rainDrops: RainDrop[] = [];
   private fogPuffs: FogPuff[] = [];
-  private clipFlashUntil = new Map<string, number>();
 
   private camX = 0;
-  private camY = 0;
-  private camZoom = 0.96;
+  private camZ = 0;
+  private camHeight = 355;
   private shakeTime = 0;
   private shakeImpulse = 0;
   private turboPunch = 0;
   private lightningAlpha = 0;
   private nextLightningTimer = 5.5;
+  private width = 1280;
+  private height = 720;
 
-  constructor(track: RaceTrack) {
-    this.skidCanvas = document.createElement("canvas");
-    const ctx = this.skidCanvas.getContext("2d");
-    if (!ctx) throw new Error("2D context unavailable");
-    this.skidCtx = ctx;
+  constructor(container: HTMLElement, track: RaceTrack) {
+    this.container = container;
 
-    this.lightCanvas = document.createElement("canvas");
-    const lCtx = this.lightCanvas.getContext("2d");
-    if (!lCtx) throw new Error("Light 2D context unavailable");
-    this.lightCtx = lCtx;
+    this.webglRenderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.webglRenderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.webglRenderer.shadowMap.enabled = true;
+    this.webglRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.webglRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.webglRenderer.toneMappingExposure = 1.1;
 
+    const glDom = this.webglRenderer.domElement;
+    glDom.style.position = "absolute";
+    glDom.style.inset = "0";
+    glDom.style.width = "100%";
+    glDom.style.height = "100%";
+    glDom.style.zIndex = "0";
+    this.container.appendChild(glDom);
+
+    this.overlayCanvas = document.createElement("canvas");
+    this.overlayCanvas.style.position = "absolute";
+    this.overlayCanvas.style.inset = "0";
+    this.overlayCanvas.style.width = "100%";
+    this.overlayCanvas.style.height = "100%";
+    this.overlayCanvas.style.pointerEvents = "none";
+    this.overlayCanvas.style.zIndex = "1";
+    this.container.appendChild(this.overlayCanvas);
+    const oCtx = this.overlayCanvas.getContext("2d");
+    if (!oCtx) throw new Error("Overlay 2D context unavailable");
+    this.overlayCtx = oCtx;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color("#141923");
+    this.camera = new THREE.PerspectiveCamera(54, 16 / 9, 10, 3600);
+
+    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.95);
+    this.scene.add(this.hemiLight);
+
+    this.dirLight = new THREE.DirectionalLight(0xfff7ed, 1.55);
+    this.dirLight.castShadow = true;
+    this.dirLight.shadow.mapSize.set(2048, 2048);
+    this.dirLight.shadow.camera.near = 50;
+    this.dirLight.shadow.camera.far = 2200;
+    const d = 950;
+    this.dirLight.shadow.camera.left = -d;
+    this.dirLight.shadow.camera.right = d;
+    this.dirLight.shadow.camera.top = d;
+    this.dirLight.shadow.camera.bottom = -d;
+    this.scene.add(this.dirLight);
+    this.scene.add(this.dirLight.target);
+
+    this.textures = createWorldTextures();
+    this.trackGroup = new THREE.Group();
+    this.scene.add(this.trackGroup);
+
+    this.initSkidBuffer();
     this.initWeatherPools();
     this.resetTrackSurface(track);
   }
 
+  resize(width: number, height: number): void {
+    this.width = Math.max(320, width);
+    this.height = Math.max(240, height);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.webglRenderer.setPixelRatio(dpr);
+    this.webglRenderer.setSize(this.width, this.height, false);
+
+    this.overlayCanvas.width = Math.floor(this.width * dpr);
+    this.overlayCanvas.height = Math.floor(this.height * dpr);
+    this.overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    this.camera.aspect = this.width / this.height;
+    this.camera.updateProjectionMatrix();
+  }
+
   private initWeatherPools(): void {
     this.rainDrops = [];
-    for (let i = 0; i < 110; i++) {
+    for (let i = 0; i < 120; i++) {
       this.rainDrops.push({
         x: Math.random(),
         y: Math.random(),
         len: 16 + Math.random() * 20,
-        speed: 1.4 + Math.random() * 0.9
+        speed: 1.45 + Math.random() * 0.9
       });
     }
     this.fogPuffs = [];
@@ -379,27 +474,102 @@ export class DriftRenderer {
     }
   }
 
-  resetTrackSurface(track: RaceTrack): void {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const p of track.points) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
+  private initSkidBuffer(): void {
+    const vertCount = this.maxSkids * 4;
+    const idxCount = this.maxSkids * 6;
+    this.skidPositions = new Float32Array(vertCount * 3);
+    this.skidColors = new Float32Array(vertCount * 3);
+    const indices = new Uint32Array(idxCount);
+    for (let i = 0; i < this.maxSkids; i++) {
+      const v = i * 4;
+      const o = i * 6;
+      indices[o] = v;
+      indices[o + 1] = v + 1;
+      indices[o + 2] = v + 2;
+      indices[o + 3] = v;
+      indices[o + 4] = v + 2;
+      indices[o + 5] = v + 3;
     }
-    const pad = track.roadWidth + 260;
-    this.skidMinX = minX - pad;
-    this.skidMinY = minY - pad;
-    const spanW = maxX - minX + pad * 2;
-    const spanH = maxY - minY + pad * 2;
-    const maxDim = 2048;
-    this.skidScale = Math.min(1, maxDim / Math.max(spanW, spanH));
-    this.skidCanvas.width = Math.max(256, Math.ceil(spanW * this.skidScale));
-    this.skidCanvas.height = Math.max(256, Math.ceil(spanH * this.skidScale));
-    this.skidCtx.clearRect(0, 0, this.skidCanvas.width, this.skidCanvas.height);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(this.skidPositions, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(this.skidColors, 3));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    this.skidMesh = new THREE.Mesh(geo, mat);
+    this.skidMesh.frustumCulled = false;
+    this.scene.add(this.skidMesh);
+  }
+
+  private stampSkidQuad(x1: number, z1: number, x2: number, z2: number, y: number, r: number, g: number, b: number): void {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.2) return;
+    const nx = (-dz / len) * 2.3;
+    const nz = (dx / len) * 2.3;
+
+    const base = this.skidWriteIdx * 4 * 3;
+    const p = this.skidPositions;
+    p[base] = x1 - nx;
+    p[base + 1] = y;
+    p[base + 2] = z1 - nz;
+    p[base + 3] = x1 + nx;
+    p[base + 4] = y;
+    p[base + 5] = z1 + nz;
+    p[base + 6] = x2 + nx;
+    p[base + 7] = y;
+    p[base + 8] = z2 + nz;
+    p[base + 9] = x2 - nx;
+    p[base + 10] = y;
+    p[base + 11] = z2 - nz;
+
+    const c = this.skidColors;
+    for (let k = 0; k < 4; k++) {
+      c[base + k * 3] = r;
+      c[base + k * 3 + 1] = g;
+      c[base + k * 3 + 2] = b;
+    }
+
+    this.skidWriteIdx = (this.skidWriteIdx + 1) % this.maxSkids;
+    const posAttr = this.skidMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const colAttr = this.skidMesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  }
+
+  resetTrackSurface(track: RaceTrack): void {
+    // Clear previous track meshes & cloned textures
+    while (this.trackGroup.children.length > 0) {
+      const child = this.trackGroup.children[0]!;
+      this.trackGroup.remove(child);
+      child.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            const std = m as THREE.MeshStandardMaterial;
+            if (std.map && this.buildingMatCache.includes(m)) std.map.dispose();
+            if (std.emissiveMap && this.buildingMatCache.includes(m)) std.emissiveMap.dispose();
+            m.dispose();
+          }
+        }
+      });
+    }
+    this.buildingMatCache = [];
+    this.boostPadMeshes = [];
+    this.clipZoneMeshes.clear();
+
+    // Clear skids
+    this.skidPositions.fill(0);
+    this.skidWriteIdx = 0;
+    (this.skidMesh.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
 
     this.prevWheels.clear();
     this.smoke = [];
@@ -412,33 +582,538 @@ export class DriftRenderer {
     this.turboPunch = 0;
     this.lightningAlpha = 0;
 
+    this.buildTrack3D(track);
+
     const p0 = track.points[0]!;
     this.camX = p0.x;
-    this.camY = p0.y;
-    this.camZoom = 0.96;
+    this.camZ = p0.y;
+    this.camHeight = 355;
+  }
+
+  private buildTrack3D(track: RaceTrack): void {
+    const pts = track.points;
+    const n = pts.length;
+    const half = track.roadWidth * 0.5;
+
+    // 1. Bounds for terrain mesh
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const pad = 1100;
+    const spanX = maxX - minX + pad * 2;
+    const spanZ = maxY - minY + pad * 2;
+    const centerX = (minX + maxX) * 0.5;
+    const centerZ = (minY + maxY) * 0.5;
+
+    const terrainGeo = new THREE.PlaneGeometry(spanX, spanZ, 72, 72);
+    terrainGeo.rotateX(-Math.PI / 2);
+    terrainGeo.translate(centerX, 0, centerZ);
+    const pos = terrainGeo.attributes["position"] as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      let minDist = Infinity;
+      for (let k = 0; k < n; k += 3) {
+        const pt = pts[k]!;
+        const d2 = (vx - pt.x) * (vx - pt.x) + (vz - pt.y) * (vz - pt.y);
+        if (d2 < minDist) minDist = d2;
+      }
+      const d = Math.sqrt(minDist);
+      // Flatten smoothly under road + sidewalk so road surface stays cleanly above ground
+      const blend = Math.max(0, Math.min(1, (d - (half + 85)) / 180));
+      const h = sampleTerrainHeight(track, vx, vz) * blend * 0.75 - (1 - blend) * 1.5;
+      pos.setY(i, h);
+    }
+    terrainGeo.computeVertexNormals();
+
+    const groundTex =
+      track.groundMaterial === "concrete"
+        ? this.textures.concrete
+        : track.groundMaterial === "grass"
+          ? this.textures.grass
+          : track.groundMaterial === "water"
+            ? this.textures.water
+            : track.groundMaterial === "sand"
+              ? this.textures.sand
+              : track.groundMaterial === "tarmac"
+                ? this.textures.tarmac
+                : this.textures.urbanDark;
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      map: groundTex,
+      roughness: track.groundMaterial === "water" ? 0.16 : 0.92,
+      metalness: track.groundMaterial === "water" ? 0.35 : 0.04
+    });
+    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+    terrainMesh.receiveShadow = true;
+    this.trackGroup.add(terrainMesh);
+
+    // 2. Road ribbon (asphalt)
+    const roadTex = this.textures.roadDry.clone();
+    roadTex.needsUpdate = true;
+    roadTex.repeat.set(1, Math.round(track.totalLength / 180));
+    this.roadMat = new THREE.MeshStandardMaterial({
+      map: roadTex,
+      roughness: 0.84,
+      metalness: 0.06
+    });
+    this.buildingMatCache.push(this.roadMat);
+    const roadMesh = this.buildRibbonMesh(track, -half, half, 0.5, this.roadMat);
+    roadMesh.receiveShadow = true;
+    this.trackGroup.add(roadMesh);
+
+    // 3. Raised 3D GTA Sidewalks / Shoulders
+    const swTex = this.textures.sidewalk.clone();
+    swTex.needsUpdate = true;
+    swTex.repeat.set(2, Math.round(track.totalLength / 140));
+    const shoulderMat = new THREE.MeshStandardMaterial({
+      map: track.roadStyle === "city" ? swTex : this.textures.gravel,
+      roughness: 0.88,
+      metalness: 0.04
+    });
+    this.buildingMatCache.push(shoulderMat);
+    for (const [o0, o1] of [
+      [-half - 58, -half],
+      [half, half + 58]
+    ] as const) {
+      const sw = this.buildRibbonMesh(track, o0, o1, 4.2, shoulderMat);
+      sw.receiveShadow = true;
+      this.trackGroup.add(sw);
+    }
+
+    // 4. Checkered Start/Finish Line + Overhead 3D Gantry
+    const p0 = pts[0]!;
+    const startAngle = -Math.atan2(p0.ty, p0.tx);
+    const finishTex = this.makeCheckeredTexture();
+    const finishLine = new THREE.Mesh(
+      new THREE.PlaneGeometry(24, track.roadWidth),
+      new THREE.MeshBasicMaterial({ map: finishTex })
+    );
+    finishLine.rotation.x = -Math.PI / 2;
+    finishLine.rotation.z = startAngle;
+    finishLine.position.set(p0.x, 0.8, p0.y);
+    this.trackGroup.add(finishLine);
+
+    const gantry = new THREE.Group();
+    gantry.position.set(p0.x, 0, p0.y);
+    gantry.rotation.y = startAngle;
+    const pillarGeo = new THREE.BoxGeometry(8, 52, 8);
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.3 });
+    for (const pz of [-half - 12, half + 12]) {
+      const pMesh = new THREE.Mesh(pillarGeo, pillarMat);
+      pMesh.position.set(0, 26, pz);
+      pMesh.castShadow = true;
+      gantry.add(pMesh);
+    }
+    const crossBar = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 12, track.roadWidth + 32),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x0284c7, emissiveIntensity: 0.45 })
+    );
+    crossBar.position.set(0, 50, 0);
+    crossBar.castShadow = true;
+    gantry.add(crossBar);
+    this.trackGroup.add(gantry);
+
+    // 5. Clipping Zones (glowing 3D strips)
+    for (const cz of track.clippingZones) {
+      const isApex = cz.kind === "apex";
+      const baseHex = isApex ? 0xf59e0b : 0xd946ef;
+      const offset = cz.side * (half - (isApex ? 16 : -14));
+      const czPts: THREE.Vector3[] = [];
+      let idx = cz.startIdx;
+      for (let step = 0; step < 30; step++) {
+        const pt = pts[idx]!;
+        czPts.push(new THREE.Vector3(pt.x + pt.nx * offset, 1.3, pt.y + pt.ny * offset));
+        if (idx === cz.endIdx) break;
+        idx = (idx + 1) % n;
+      }
+      if (czPts.length >= 2) {
+        const curve = new THREE.CatmullRomCurve3(czPts);
+        const geo = new THREE.TubeGeometry(curve, 16, 4.2, 6, false);
+        const mat = new THREE.MeshBasicMaterial({ color: baseHex });
+        const mesh = new THREE.Mesh(geo, mat);
+        this.trackGroup.add(mesh);
+        this.clipZoneMeshes.set(cz.id, { mesh, baseColor: baseHex });
+      }
+    }
+
+    // 6. Nitro Boost Pads
+    for (const pad of track.boostPads) {
+      const padGeo = new THREE.BoxGeometry(44, 1.6, 32);
+      const padMat = new THREE.MeshStandardMaterial({
+        color: 0x0ea5e9,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 1.2,
+        roughness: 0.2
+      });
+      const padMesh = new THREE.Mesh(padGeo, padMat);
+      padMesh.position.set(pad.x, 1.1, pad.y);
+      padMesh.rotation.y = -pad.angle;
+      this.trackGroup.add(padMesh);
+      this.boostPadMeshes.push(padMesh);
+    }
+
+    // 7. 3D Street Props (lamps, trees, palms, pylons)
+    const poleGeo = new THREE.CylinderGeometry(2, 2.5, 58, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.4 });
+    const trunkGeo = new THREE.CylinderGeometry(3.5, 5, 36, 6);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 });
+
+    for (const prop of track.streetProps) {
+      if (prop.kind === "tree" || prop.kind === "palm") {
+        const g = new THREE.Group();
+        g.position.set(prop.x, 2, prop.y);
+        const trk = new THREE.Mesh(trunkGeo, trunkMat);
+        trk.position.y = 18;
+        trk.castShadow = true;
+        g.add(trk);
+
+        const crownGeo =
+          prop.kind === "palm" ? new THREE.ConeGeometry(22, 18, 7) : new THREE.DodecahedronGeometry(18, 0);
+        const crownMat = new THREE.MeshStandardMaterial({ color: prop.color, roughness: 0.85 });
+        const crown = new THREE.Mesh(crownGeo, crownMat);
+        crown.position.y = 42;
+        crown.castShadow = true;
+        g.add(crown);
+        this.trackGroup.add(g);
+      } else {
+        const g = new THREE.Group();
+        g.position.set(prop.x, 2, prop.y);
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.position.y = 29;
+        pole.castShadow = true;
+        g.add(pole);
+        const bulb = new THREE.Mesh(
+          new THREE.SphereGeometry(5, 8, 8),
+          new THREE.MeshBasicMaterial({ color: prop.color })
+        );
+        bulb.position.y = 60;
+        g.add(bulb);
+        this.trackGroup.add(g);
+      }
+    }
+
+    // 8. Real 3D GTA Extruded Buildings
+    for (const b of track.buildings) {
+      this.addBuildingMesh(b);
+    }
+  }
+
+  private makeCheckeredTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement("canvas");
+    canvas.width = 128;
+    canvas.height = 512;
+    const c = canvas.getContext("2d")!;
+    const cols = 2;
+    const rows = 10;
+    const cw = canvas.width / cols;
+    const ch = canvas.height / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let col = 0; col < cols; col++) {
+        c.fillStyle = (r + col) % 2 === 0 ? "#f8fafc" : "#0f172a";
+        c.fillRect(col * cw, r * ch, cw, ch);
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private buildRibbonMesh(
+    track: RaceTrack,
+    offsetL: number,
+    offsetR: number,
+    yPos: number,
+    mat: THREE.Material
+  ): THREE.Mesh {
+    const pts = track.points;
+    const n = pts.length;
+    const positions = new Float32Array((n + 1) * 2 * 3);
+    const uvs = new Float32Array((n + 1) * 2 * 2);
+    const indices: number[] = [];
+
+    for (let i = 0; i <= n; i++) {
+      const p = pts[i % n]!;
+      const lx = p.x + p.nx * offsetL;
+      const lz = p.y + p.ny * offsetL;
+      const rx = p.x + p.nx * offsetR;
+      const rz = p.y + p.ny * offsetR;
+
+      const vi = i * 2;
+      positions[vi * 3] = lx;
+      positions[vi * 3 + 1] = yPos;
+      positions[vi * 3 + 2] = lz;
+      positions[(vi + 1) * 3] = rx;
+      positions[(vi + 1) * 3 + 1] = yPos;
+      positions[(vi + 1) * 3 + 2] = rz;
+
+      const vCoord = i / n;
+      uvs[vi * 2] = 0;
+      uvs[vi * 2 + 1] = vCoord;
+      uvs[(vi + 1) * 2] = 1;
+      uvs[(vi + 1) * 2 + 1] = vCoord;
+
+      if (i < n) {
+        const a = vi;
+        const b = vi + 1;
+        const c = vi + 2;
+        const d = vi + 3;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return new THREE.Mesh(geo, mat);
+  }
+
+  private addBuildingMesh(b: BuildingDef): void {
+    const group = new THREE.Group();
+    group.position.set(b.x, 0, b.y);
+    group.rotation.y = -b.rot;
+
+    const wallBaseTex =
+      b.style === "skyscraper"
+        ? b.seed % 3 === 0
+          ? this.textures.facades.glass
+          : this.textures.facades.brick
+        : b.style === "pagoda_block"
+          ? this.textures.facades.chinatown
+          : b.style === "casino"
+            ? this.textures.facades.casino
+            : b.style === "container" || b.style === "warehouse"
+              ? this.textures.facades.container
+              : b.style === "terminal" || b.style === "atc_tower"
+                ? this.textures.facades.terminal
+                : b.style === "cliff"
+                  ? this.textures.facades.cliff
+                  : this.textures.facades.glass;
+
+    const emissiveBaseTex =
+      b.style === "pagoda_block"
+        ? this.textures.emissives.chinatown
+        : b.style === "neon_tower" || b.style === "casino"
+          ? this.textures.emissives.neon
+          : b.style === "container" || b.style === "cliff"
+            ? null
+            : this.textures.emissives.windows;
+
+    const addTier = (w: number, d: number, h: number, baseY: number, isTop: boolean): void => {
+      const repX = Math.max(1, Math.round(w / 72));
+      const repY = Math.max(1, Math.round(h / 72));
+
+      const sideTex = wallBaseTex.clone();
+      sideTex.needsUpdate = true;
+      sideTex.repeat.set(repX, repY);
+
+      let emTex: THREE.CanvasTexture | null = null;
+      if (emissiveBaseTex) {
+        emTex = emissiveBaseTex.clone();
+        emTex.needsUpdate = true;
+        emTex.repeat.set(repX, repY);
+      }
+
+      const wallMat = new THREE.MeshStandardMaterial({
+        map: sideTex,
+        color: b.style === "container" ? b.baseColor : 0xffffff,
+        emissive: emTex ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
+        emissiveMap: emTex,
+        emissiveIntensity: 0.35,
+        roughness: b.style === "skyscraper" ? 0.55 : 0.78,
+        metalness: b.style === "container" || b.style === "terminal" ? 0.28 : 0.08
+      });
+
+      const roofTex =
+        b.style === "container"
+          ? this.textures.roofs.container
+          : isTop && (b.hasHelipad || b.style === "atc_tower")
+            ? this.textures.roofs.helipad
+            : this.textures.roofs.concrete;
+
+      const roofMat = new THREE.MeshStandardMaterial({
+        map: roofTex,
+        color: b.style === "container" || b.style === "cliff" ? b.roofColor : 0xffffff,
+        roughness: 0.85,
+        metalness: 0.08
+      });
+
+      this.buildingMatCache.push(wallMat, roofMat);
+
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const mats: THREE.Material[] = [wallMat, wallMat, roofMat, wallMat, wallMat, wallMat];
+      const mesh = new THREE.Mesh(geo, mats);
+      mesh.position.y = baseY + h * 0.5;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    };
+
+    const hasTier1 = Boolean(b.tierHeight && b.tierHeight > 10);
+    const hasTier2 = Boolean(hasTier1 && b.tier2Height && b.tier2Height > 10);
+    addTier(b.w, b.h, b.height, 0, !hasTier1);
+
+    if (hasTier1 && b.tierHeight) {
+      addTier(b.w * 0.66, b.h * 0.66, b.tierHeight, b.height, !hasTier2);
+      if (hasTier2 && b.tier2Height) {
+        addTier(b.w * 0.4, b.h * 0.4, b.tier2Height, b.height + b.tierHeight, true);
+      }
+    }
+
+    this.trackGroup.add(group);
+  }
+
+  private getOrCreateCarVisual(car: CarState): CarVisual {
+    const existing = this.carVisuals.get(car.id);
+    if (existing) return existing;
+
+    const root = new THREE.Group();
+    const bodyGroup = new THREE.Group();
+    root.add(bodyGroup);
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: car.color,
+      roughness: 0.25,
+      metalness: 0.55
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: car.accent,
+      roughness: 0.35,
+      metalness: 0.3
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.12,
+      metalness: 0.8
+    });
+
+    // Lower chassis
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(42, 7.5, 20), bodyMat);
+    hull.position.y = 6;
+    hull.castShadow = true;
+    bodyGroup.add(hull);
+
+    // Racing stripe
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(42.5, 7.8, 4.5), accentMat);
+    stripe.position.y = 6.1;
+    bodyGroup.add(stripe);
+
+    // Cabin greenhouse
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(20, 6, 15.5), glassMat);
+    cabin.position.set(-2, 12, 0);
+    cabin.castShadow = true;
+    bodyGroup.add(cabin);
+
+    // Rear spoiler
+    const spoilerMat = new THREE.MeshStandardMaterial({ color: 0x111827, emissive: 0x000000 });
+    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(4.5, 2.5, 22), spoilerMat);
+    spoiler.position.set(-19, 12, 0);
+    bodyGroup.add(spoiler);
+
+    // Taillights
+    const tailMat = new THREE.MeshBasicMaterial({ color: 0x991b1b });
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.4, 17), tailMat);
+    tail.position.set(-21.2, 6.8, 0);
+    bodyGroup.add(tail);
+
+    // Exhaust flames
+    const flameGeo = new THREE.ConeGeometry(2.6, 16, 6);
+    flameGeo.rotateZ(Math.PI / 2);
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
+    const flameL = new THREE.Mesh(flameGeo, flameMat);
+    const flameR = new THREE.Mesh(flameGeo, flameMat);
+    flameL.position.set(-29, 4.5, -5);
+    flameR.position.set(-29, 4.5, 5);
+    flameL.visible = false;
+    flameR.visible = false;
+    bodyGroup.add(flameL, flameR);
+
+    // 4 3D Wheels
+    const wheelGeo = new THREE.CylinderGeometry(4.4, 4.4, 3.2, 10);
+    wheelGeo.rotateX(Math.PI / 2);
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0b0d12, roughness: 0.9 });
+    const fl = new THREE.Mesh(wheelGeo, wheelMat);
+    const fr = new THREE.Mesh(wheelGeo, wheelMat);
+    const rl = new THREE.Mesh(wheelGeo, wheelMat);
+    const rr = new THREE.Mesh(wheelGeo, wheelMat);
+    fl.position.set(13, 4.4, -10.5);
+    fr.position.set(13, 4.4, 10.5);
+    rl.position.set(-13, 4.4, -10.5);
+    rr.position.set(-13, 4.4, 10.5);
+    root.add(fl, fr, rl, rr);
+
+    // Headlight beam cone + SpotLight for Night mode
+    const coneGeo = new THREE.ConeGeometry(42, 220, 12, 1, true);
+    coneGeo.translate(0, -110, 0);
+    coneGeo.rotateZ(Math.PI / 2);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0xfef3c7,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide
+    });
+    const headLightCone = new THREE.Mesh(coneGeo, coneMat);
+    headLightCone.position.set(20, 5, 0);
+    headLightCone.visible = false;
+    root.add(headLightCone);
+
+    const spotLight = new THREE.SpotLight(0xfef3c7, 0, 340, 0.55, 0.65, 1.2);
+    spotLight.position.set(18, 9, 0);
+    const spotTarget = new THREE.Object3D();
+    spotTarget.position.set(180, 0, 0);
+    root.add(spotLight, spotTarget);
+    spotLight.target = spotTarget;
+
+    this.scene.add(root);
+
+    const vis: CarVisual = {
+      root,
+      bodyGroup,
+      frontWheels: [fl, fr],
+      spoiler,
+      tailMat,
+      flameL,
+      flameR,
+      headLightCone,
+      spotLight,
+      spotTarget
+    };
+    this.carVisuals.set(car.id, vis);
+    return vis;
   }
 
   snapCameraTo(car: CarState): void {
     this.camX = car.x;
-    this.camY = car.y;
+    this.camZ = car.y;
   }
 
   onDriftEvent(ev: DriftEvent, lang: Lang, nowMs: number): void {
     if (ev.kind === "mini_turbo" && ev.isPlayer) {
-      this.turboPunch = Math.min(0.14, 0.06 + ev.tier * 0.025);
+      this.turboPunch = Math.min(28, 14 + ev.tier * 5);
       this.shakeImpulse = Math.max(this.shakeImpulse, 6 + ev.tier * 3);
       const labelKey =
         ev.tier === 3 ? "calloutTurbo3" : ev.tier === 2 ? "calloutTurbo2" : "calloutTurbo1";
-      this.addCallout(ev.x, ev.y - 26, t(lang, labelKey), TIER_COLORS[ev.tier], 1.25);
-      this.spawnSparkBurst(ev.x, ev.y, 16 + ev.tier * 8, TIER_COLORS[ev.tier]);
+      this.addCallout(ev.x, 22, ev.y, t(lang, labelKey), TIER_COLORS[ev.tier], 1.25);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 16 + ev.tier * 8, TIER_COLORS[ev.tier]);
     } else if (ev.kind === "nitro_burst" && ev.isPlayer) {
-      this.turboPunch = 0.16;
+      this.turboPunch = 34;
       this.shakeImpulse = Math.max(this.shakeImpulse, 11);
-      this.addCallout(ev.x, ev.y - 30, t(lang, "calloutShockwave"), "#22d3ee", 1.35);
-      this.spawnSparkBurst(ev.x, ev.y, 26, "#38bdf8");
+      this.addCallout(ev.x, 26, ev.y, t(lang, "calloutShockwave"), "#22d3ee", 1.35);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 26, "#38bdf8");
       this.shockwaves.push({
         x: ev.x,
-        y: ev.y,
+        z: ev.y,
         radius: 18,
         maxRadius: 190,
         life: 0.42,
@@ -446,17 +1121,17 @@ export class DriftRenderer {
         color: "#38bdf8"
       });
     } else if (ev.kind === "nitro_vent" && ev.isPlayer) {
-      this.addCallout(ev.x, ev.y - 28, `${t(lang, "calloutPerfectVent")} +${ev.value}`, "#facc15", 1.2);
-      this.spawnSparkBurst(ev.x, ev.y, 14, "#facc15");
+      this.addCallout(ev.x, 24, ev.y, `${t(lang, "calloutPerfectVent")} +${ev.value}`, "#facc15", 1.2);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 14, "#facc15");
     } else if (ev.kind === "nitro_overheat" && ev.isPlayer) {
       this.shakeImpulse = Math.max(this.shakeImpulse, 7);
-      this.addCallout(ev.x, ev.y - 26, t(lang, "calloutOverheat"), "#ef4444", 1.2);
+      this.addCallout(ev.x, 22, ev.y, t(lang, "calloutOverheat"), "#ef4444", 1.2);
     } else if (ev.kind === "nitro_pad" && ev.isPlayer) {
-      this.turboPunch = 0.08;
-      this.addCallout(ev.x, ev.y - 26, t(lang, "calloutNitroPad"), "#38bdf8", 1.18);
+      this.turboPunch = 18;
+      this.addCallout(ev.x, 22, ev.y, t(lang, "calloutNitroPad"), "#38bdf8", 1.18);
       this.shockwaves.push({
         x: ev.x,
-        y: ev.y,
+        z: ev.y,
         radius: 14,
         maxRadius: 115,
         life: 0.34,
@@ -464,26 +1139,26 @@ export class DriftRenderer {
         color: "#22d3ee"
       });
     } else if (ev.kind === "slipstream" && ev.isPlayer) {
-      this.addCallout(ev.x, ev.y - 24, t(lang, "calloutSlipstream"), "#bae6fd", 1.05);
+      this.addCallout(ev.x, 22, ev.y, t(lang, "calloutSlipstream"), "#bae6fd", 1.05);
     } else if (ev.kind === "tier_up" && ev.isPlayer) {
-      this.spawnSparkBurst(ev.x, ev.y, 10, TIER_COLORS[ev.tier]);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 10, TIER_COLORS[ev.tier]);
     } else if (ev.kind === "apex_clip" && ev.isPlayer) {
-      this.addCallout(ev.x, ev.y - 24, `${t(lang, "calloutApex")} +${ev.value}`, "#f59e0b", 1.15);
-      this.spawnSparkBurst(ev.x, ev.y, 14, "#f59e0b");
+      this.addCallout(ev.x, 24, ev.y, `${t(lang, "calloutApex")} +${ev.value}`, "#f59e0b", 1.15);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 14, "#f59e0b");
     } else if (ev.kind === "wall_kiss" && ev.isPlayer) {
-      this.addCallout(ev.x, ev.y - 24, `${t(lang, "calloutWallKiss")} +${ev.value}`, "#d946ef", 1.25);
-      this.spawnSparkBurst(ev.x, ev.y, 20, "#d946ef");
+      this.addCallout(ev.x, 24, ev.y, `${t(lang, "calloutWallKiss")} +${ev.value}`, "#d946ef", 1.25);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 20, "#d946ef");
       this.shakeImpulse = Math.max(this.shakeImpulse, 4.5);
     } else if (ev.kind === "combo_link" && ev.isPlayer) {
-      this.addCallout(ev.x, ev.y - 34, `${t(lang, "calloutLink")} x${ev.combo}`, "#38bdf8", 1.2);
+      this.addCallout(ev.x, 28, ev.y, `${t(lang, "calloutLink")} x${ev.combo}`, "#38bdf8", 1.2);
     } else if (ev.kind === "wall_crash" && ev.isPlayer) {
       this.shakeImpulse = Math.max(this.shakeImpulse, 14);
-      this.addCallout(ev.x, ev.y - 24, t(lang, "calloutLost"), "#ef4444", 1.2);
-      this.spawnSparkBurst(ev.x, ev.y, 22, "#fb923c");
+      this.addCallout(ev.x, 24, ev.y, t(lang, "calloutLost"), "#ef4444", 1.2);
+      this.spawnSparkBurst(ev.x, 8, ev.y, 22, "#fb923c");
     } else if (ev.kind === "backfire") {
-      this.spawnSparkBurst(ev.x, ev.y, 7, "#fb923c");
+      this.spawnSparkBurst(ev.x, 6, ev.y, 7, "#fb923c");
     } else if (ev.kind === "lap" && ev.isPlayer) {
-      this.addCallout(ev.x, ev.y - 30, `${t(lang, "calloutLap")} ${ev.value}`, "#22c55e", 1.3);
+      this.addCallout(ev.x, 28, ev.y, `${t(lang, "calloutLap")} ${ev.value}`, "#22c55e", 1.3);
     }
     void nowMs;
   }
@@ -492,11 +1167,12 @@ export class DriftRenderer {
     this.clipFlashUntil.set(zoneId, nowMs + 700);
   }
 
-  private addCallout(x: number, y: number, text: string, color: string, scale = 1): void {
+  private addCallout(x: number, y: number, z: number, text: string, color: string, scale = 1): void {
     this.callouts.push({
       x,
       y,
-      vy: -36,
+      z,
+      vy: 34,
       text,
       color,
       life: 1.05,
@@ -505,15 +1181,17 @@ export class DriftRenderer {
     });
   }
 
-  private spawnSparkBurst(x: number, y: number, count: number, color: string): void {
+  private spawnSparkBurst(x: number, y: number, z: number, count: number, color: string): void {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 90 + Math.random() * 230;
       this.sparks.push({
         x,
         y,
+        z,
         vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd,
+        vy: 30 + Math.random() * 80,
+        vz: Math.sin(a) * spd,
         life: 0.28 + Math.random() * 0.22,
         maxLife: 0.5,
         color
@@ -540,8 +1218,8 @@ export class DriftRenderer {
     const wet = weather === "rain" || weather === "storm";
     if (wet && Math.random() < (weather === "storm" ? 0.75 : 0.45)) {
       this.splashes.push({
-        x: this.camX + (Math.random() - 0.5) * 1100,
-        y: this.camY + (Math.random() - 0.5) * 750,
+        x: this.camX + (Math.random() - 0.5) * 900,
+        z: this.camZ + (Math.random() - 0.5) * 650,
         r: 2,
         life: 0.35,
         maxLife: 0.35
@@ -568,43 +1246,22 @@ export class DriftRenderer {
       const cos = Math.cos(car.angle);
       const sin = Math.sin(car.angle);
       const rearX = car.x - cos * 16;
-      const rearY = car.y - sin * 16;
+      const rearZ = car.y - sin * 16;
       const lx = rearX - sin * 10;
-      const ly = rearY + cos * 10;
+      const lz = rearZ + cos * 10;
       const rx = rearX + sin * 10;
-      const ry = rearY - cos * 10;
+      const rz = rearZ - cos * 10;
 
       const prev = this.prevWheels.get(car.id);
       if (prev && (car.driftIntensity > 0.18 || car.offRoad) && Math.hypot(car.vx, car.vy) > 95) {
-        const s = this.skidScale;
-        const ox = this.skidMinX;
-        const oy = this.skidMinY;
-        const alpha = car.offRoad
-          ? 0.22
-          : Math.min(0.58, (wet ? 0.08 : 0.14) + car.driftIntensity * (wet ? 0.28 : 0.44));
-
-        this.skidCtx.save();
-        this.skidCtx.lineCap = "round";
-        this.skidCtx.lineWidth = Math.max(2, 5.2 * s);
-        this.skidCtx.strokeStyle = car.offRoad
-          ? `rgba(105, 86, 62, ${alpha})`
-          : `rgba(8, 10, 14, ${alpha})`;
-        this.skidCtx.beginPath();
-        this.skidCtx.moveTo((prev.lx - ox) * s, (prev.ly - oy) * s);
-        this.skidCtx.lineTo((lx - ox) * s, (ly - oy) * s);
-        this.skidCtx.moveTo((prev.rx - ox) * s, (prev.ry - oy) * s);
-        this.skidCtx.lineTo((rx - ox) * s, (ry - oy) * s);
-        this.skidCtx.stroke();
-
-        if (car.miniTurboTier >= 2) {
-          this.skidCtx.lineWidth = Math.max(1.2, 2.2 * s);
-          this.skidCtx.strokeStyle =
-            car.miniTurboTier === 3 ? "rgba(217, 70, 239, 0.48)" : "rgba(245, 158, 11, 0.42)";
-          this.skidCtx.stroke();
-        }
-        this.skidCtx.restore();
+        const isEmber = car.miniTurboTier >= 2;
+        const rCol = car.offRoad ? 0.42 : isEmber ? (car.miniTurboTier === 3 ? 0.85 : 0.95) : 0.05;
+        const gCol = car.offRoad ? 0.33 : isEmber ? (car.miniTurboTier === 3 ? 0.25 : 0.62) : 0.06;
+        const bCol = car.offRoad ? 0.24 : isEmber ? (car.miniTurboTier === 3 ? 0.93 : 0.1) : 0.08;
+        this.stampSkidQuad(prev.lx, prev.lz, lx, lz, 0.9, rCol, gCol, bCol);
+        this.stampSkidQuad(prev.rx, prev.rz, rx, rz, 0.9, rCol, gCol, bCol);
       }
-      this.prevWheels.set(car.id, { lx, ly, rx, ry });
+      this.prevWheels.set(car.id, { lx, lz, rx, rz });
 
       if (
         (car.driftIntensity > 0.2 ||
@@ -615,20 +1272,22 @@ export class DriftRenderer {
         const count = car.driftIntensity > 0.68 ? 2 : 1;
         for (let k = 0; k < count; k++) {
           const wx = k === 0 ? lx : rx;
-          const wy = k === 0 ? ly : ry;
+          const wz = k === 0 ? lz : rz;
           const smokeCol = car.offRoad
-            ? "rgba(194, 168, 128, 0.42)"
+            ? "rgba(194, 168, 128, 0.45)"
             : wet
-              ? "rgba(186, 230, 253, 0.36)"
+              ? "rgba(186, 230, 253, 0.38)"
               : car.miniTurboTier === 3
-                ? "rgba(226, 214, 248, 0.5)"
+                ? "rgba(226, 214, 248, 0.52)"
                 : "rgba(235, 242, 252, 0.46)";
           this.smoke.push({
             x: wx + (Math.random() - 0.5) * 6,
-            y: wy + (Math.random() - 0.5) * 6,
+            y: 4,
+            z: wz + (Math.random() - 0.5) * 6,
             vx: car.vx * 0.1 + (Math.random() - 0.5) * 32,
-            vy: car.vy * 0.1 + (Math.random() - 0.5) * 32,
-            radius: wet && car.driftIntensity < 0.2 ? 3.5 : 5 + car.driftIntensity * 5,
+            vy: 14 + Math.random() * 14,
+            vz: car.vy * 0.1 + (Math.random() - 0.5) * 32,
+            radius: wet && car.driftIntensity < 0.2 ? 4 : 6 + car.driftIntensity * 6,
             life: 0.42 + Math.random() * 0.25,
             maxLife: 0.68,
             color: smokeCol
@@ -639,26 +1298,28 @@ export class DriftRenderer {
       if (car.nitroOverheated && Math.random() < 0.75) {
         this.smoke.push({
           x: rearX,
-          y: rearY,
+          y: 7,
+          z: rearZ,
           vx: -cos * 80 + (Math.random() - 0.5) * 40,
-          vy: -sin * 80 + (Math.random() - 0.5) * 40,
-          radius: 7,
+          vy: 20,
+          vz: -sin * 80 + (Math.random() - 0.5) * 40,
+          radius: 8,
           life: 0.38,
           maxLife: 0.38,
-          color: "rgba(255, 255, 255, 0.6)"
+          color: "rgba(255, 255, 255, 0.62)"
         });
       }
 
       if (car.miniTurboTier >= 1 && car.drifting && Math.random() < 0.65) {
         const col = TIER_COLORS[car.miniTurboTier];
         const sidePick = Math.random() < 0.5;
-        const sx = sidePick ? lx : rx;
-        const sy = sidePick ? ly : ry;
         this.sparks.push({
-          x: sx,
-          y: sy,
+          x: sidePick ? lx : rx,
+          y: 5,
+          z: sidePick ? lz : rz,
           vx: -cos * (110 + Math.random() * 90) + (Math.random() - 0.5) * 80,
-          vy: -sin * (110 + Math.random() * 90) + (Math.random() - 0.5) * 80,
+          vy: 20 + Math.random() * 45,
+          vz: -sin * (110 + Math.random() * 90) + (Math.random() - 0.5) * 80,
           life: 0.22 + Math.random() * 0.14,
           maxLife: 0.36,
           color: col
@@ -668,9 +1329,11 @@ export class DriftRenderer {
       if (car.wallGrindTimer > 0 && Math.random() < 0.9) {
         this.sparks.push({
           x: rearX,
-          y: rearY,
+          y: 6,
+          z: rearZ,
           vx: (Math.random() - 0.5) * 180,
-          vy: (Math.random() - 0.5) * 180,
+          vy: 28 + Math.random() * 50,
+          vz: (Math.random() - 0.5) * 180,
           life: 0.24,
           maxLife: 0.24,
           color: "#fbbf24"
@@ -682,22 +1345,23 @@ export class DriftRenderer {
       const s = this.smoke[i]!;
       s.x += s.vx * dt;
       s.y += s.vy * dt;
+      s.z += s.vz * dt;
       s.radius += 18 * dt;
       s.life -= dt;
       if (s.life <= 0) this.smoke.splice(i, 1);
     }
-    if (this.smoke.length > 320) this.smoke.splice(0, this.smoke.length - 320);
+    if (this.smoke.length > 260) this.smoke.splice(0, this.smoke.length - 260);
 
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const sp = this.sparks[i]!;
       sp.x += sp.vx * dt;
       sp.y += sp.vy * dt;
-      sp.vx *= Math.exp(-4 * dt);
-      sp.vy *= Math.exp(-4 * dt);
+      sp.z += sp.vz * dt;
+      sp.vy -= 140 * dt;
       sp.life -= dt;
       if (sp.life <= 0) this.sparks.splice(i, 1);
     }
-    if (this.sparks.length > 260) this.sparks.splice(0, this.sparks.length - 260);
+    if (this.sparks.length > 240) this.sparks.splice(0, this.sparks.length - 240);
 
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i]!;
@@ -726,11 +1390,86 @@ export class DriftRenderer {
     return lightningTriggered;
   }
 
+  private applyEnvironmentLighting(weather: WeatherKind, timeOfDay: TimeOfDay, nowMs: number): void {
+    const wet = weather === "rain" || weather === "storm";
+    if (this.roadMat) {
+      const targetMap = wet ? this.textures.roadWet : this.textures.roadDry;
+      if (this.roadMat.map !== targetMap) {
+        const prevRep = this.roadMat.map?.repeat.clone();
+        const cloned = targetMap.clone();
+        if (prevRep) cloned.repeat.copy(prevRep);
+        cloned.needsUpdate = true;
+        this.roadMat.map = cloned;
+        this.roadMat.needsUpdate = true;
+      }
+      this.roadMat.roughness = wet ? 0.2 : 0.85;
+      this.roadMat.metalness = wet ? 0.35 : 0.05;
+    }
+
+    if (weather === "fog") {
+      this.scene.fog = new THREE.FogExp2(timeOfDay === "night" ? 0x111827 : 0x94a3b8, 0.00145);
+    } else {
+      this.scene.fog = null;
+    }
+
+    if (timeOfDay === "day") {
+      this.scene.background = new THREE.Color(wet ? 0x334155 : 0x64748b);
+      this.hemiLight.color.setHex(0xe0f2fe);
+      this.hemiLight.groundColor.setHex(0x334155);
+      this.hemiLight.intensity = wet ? 0.85 : 1.15;
+      this.dirLight.color.setHex(0xfffbeb);
+      this.dirLight.intensity = wet ? 1.0 : 1.65;
+      this.dirLight.position.set(this.camX + 260, 560, this.camZ + 220);
+    } else if (timeOfDay === "sunset") {
+      this.scene.background = new THREE.Color(0x2a1829);
+      this.hemiLight.color.setHex(0xfdba74);
+      this.hemiLight.groundColor.setHex(0x1e1b4b);
+      this.hemiLight.intensity = 0.95;
+      this.dirLight.color.setHex(0xf97316);
+      this.dirLight.intensity = 1.55;
+      this.dirLight.position.set(this.camX + 460, 320, this.camZ + 260);
+    } else {
+      this.scene.background = new THREE.Color(0x070a14);
+      this.hemiLight.color.setHex(0x38bdf8);
+      this.hemiLight.groundColor.setHex(0x090d16);
+      this.hemiLight.intensity = 0.55;
+      this.dirLight.color.setHex(0x93c5fd);
+      this.dirLight.intensity = 0.68;
+      this.dirLight.position.set(this.camX + 200, 520, this.camZ + 180);
+    }
+    this.dirLight.target.position.set(this.camX, 0, this.camZ);
+
+    // Building emissive window intensity scales with time of day
+    const emIntensity = timeOfDay === "night" ? 1.15 : timeOfDay === "sunset" ? 0.6 : 0.08;
+    for (const m of this.buildingMatCache) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (std.emissiveMap) std.emissiveIntensity = emIntensity;
+    }
+
+    // Clipping zone flash & boost pad pulse
+    for (const [id, entry] of this.clipZoneMeshes.entries()) {
+      const flashing = (this.clipFlashUntil.get(id) ?? 0) > nowMs;
+      (entry.mesh.material as THREE.MeshBasicMaterial).color.setHex(flashing ? 0xffffff : entry.baseColor);
+    }
+    const pulse = 0.8 + 0.5 * Math.sin(nowMs * 0.008);
+    for (const pad of this.boostPadMeshes) {
+      (pad.material as THREE.MeshStandardMaterial).emissiveIntensity = pulse;
+    }
+  }
+
+  private projectWorldToScreen(wx: number, wy: number, wz: number): { x: number; y: number } {
+    const v = new THREE.Vector3(wx, wy, wz).project(this.camera);
+    return {
+      x: (v.x * 0.5 + 0.5) * this.width,
+      y: (-v.y * 0.5 + 0.5) * this.height
+    };
+  }
+
   render(
-    ctx: CanvasRenderingContext2D,
+    _ctxUnused: CanvasRenderingContext2D | null,
     width: number,
     height: number,
-    track: RaceTrack,
+    _track: RaceTrack,
     cars: CarState[],
     player: CarState,
     remotePeers: RemotePeerState[],
@@ -740,17 +1479,90 @@ export class DriftRenderer {
     weather: WeatherKind,
     timeOfDay: TimeOfDay
   ): void {
+    if (width !== this.width || height !== this.height) {
+      this.resize(width, height);
+    }
+
+    // Sync car 3D visuals
+    const activeIds = new Set(cars.map((c) => c.id));
+    for (const [id, vis] of this.carVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(vis.root);
+        this.carVisuals.delete(id);
+      }
+    }
+
+    for (const car of cars) {
+      const vis = this.getOrCreateCarVisual(car);
+      vis.root.position.set(car.x, 0.5, car.y);
+      vis.root.rotation.y = -car.angle;
+      vis.bodyGroup.rotation.x = car.bodyRoll * 0.14;
+      vis.bodyGroup.rotation.z = car.bodyPitch * 0.08;
+      vis.frontWheels[0].rotation.y = -car.steerAngle;
+      vis.frontWheels[1].rotation.y = -car.steerAngle;
+      (vis.spoiler.material as THREE.MeshStandardMaterial).color.set(TIER_COLORS[car.miniTurboTier]);
+      vis.tailMat.color.setHex(car.drifting || car.wallGrindTimer > 0 ? 0xff2222 : 0x7f1d1d);
+
+      const showFlame = car.boosting;
+      vis.flameL.visible = showFlame;
+      vis.flameR.visible = showFlame;
+      if (showFlame) {
+        const fScale = 0.8 + Math.random() * 0.7 + (car.nitroBurstTimer > 0 ? 0.65 : 0);
+        vis.flameL.scale.set(fScale, 1, 1);
+        vis.flameR.scale.set(fScale, 1, 1);
+        const fCol =
+          car.nitroBurstTimer > 0
+            ? 0x22d3ee
+            : car.overboosting
+              ? 0xfacc15
+              : car.miniTurboTimer > 0
+                ? 0xd946ef
+                : 0x38bdf8;
+        (vis.flameL.material as THREE.MeshBasicMaterial).color.setHex(fCol);
+      }
+
+      const nightHeadlights = timeOfDay === "night" || timeOfDay === "sunset" || weather === "fog";
+      vis.headLightCone.visible = nightHeadlights;
+      vis.spotLight.intensity = timeOfDay === "night" ? 2.4 : timeOfDay === "sunset" ? 0.9 : 0;
+    }
+
+    // Sync remote peer 3D ghosts
+    const peerIds = new Set(remotePeers.map((p) => p.sender));
+    for (const [id, mesh] of this.peerMeshes.entries()) {
+      if (!peerIds.has(id)) {
+        this.scene.remove(mesh);
+        this.peerMeshes.delete(id);
+      }
+    }
+    for (const peer of remotePeers) {
+      let g = this.peerMeshes.get(peer.sender);
+      if (!g) {
+        g = new THREE.Group();
+        const m = new THREE.Mesh(
+          new THREE.BoxGeometry(42, 9, 20),
+          new THREE.MeshStandardMaterial({ color: peer.color, transparent: true, opacity: 0.75 })
+        );
+        m.position.y = 6;
+        g.add(m);
+        this.scene.add(g);
+        this.peerMeshes.set(peer.sender, g);
+      }
+      g.position.set(peer.x, 0.5, peer.y);
+      g.rotation.y = -peer.angle;
+    }
+
+    // Update GTA 3D Perspective Camera
     const speed = Math.hypot(player.vx, player.vy);
-    const targetCamX = player.x + player.vx * 0.24;
-    const targetCamY = player.y + player.vy * 0.24;
-    const followRate = 1 - Math.exp(-7.5 * dt);
+    const targetCamX = player.x + player.vx * 0.22;
+    const targetCamZ = player.y + player.vy * 0.22;
+    const followRate = 1 - Math.exp(-8 * dt);
     this.camX += (targetCamX - this.camX) * followRate;
-    this.camY += (targetCamY - this.camY) * followRate;
+    this.camZ += (targetCamZ - this.camZ) * followRate;
 
     const speedNorm = Math.min(1, speed / 760);
-    const targetZoom =
-      1.0 - speedNorm * 0.22 - player.driftIntensity * 0.05 - (player.boosting ? 0.05 : 0) + this.turboPunch;
-    this.camZoom += (targetZoom - this.camZoom) * (1 - Math.exp(-5.5 * dt));
+    const targetHeight =
+      340 + speedNorm * 115 + player.driftIntensity * 22 + (player.boosting ? 20 : 0) - this.turboPunch;
+    this.camHeight += (targetHeight - this.camHeight) * (1 - Math.exp(-5.5 * dt));
 
     const driftShake = player.driftIntensity > 0.45 ? (player.driftIntensity - 0.45) * 3.2 : 0;
     const totalShake = this.shakeImpulse + driftShake;
@@ -758,120 +1570,102 @@ export class DriftRenderer {
       totalShake > 0.05
         ? (Math.sin(this.shakeTime * 53) * 0.6 + Math.cos(this.shakeTime * 89) * 0.4) * totalShake
         : 0;
-    const shakeY =
+    const shakeZ =
       totalShake > 0.05
         ? (Math.cos(this.shakeTime * 61) * 0.6 + Math.sin(this.shakeTime * 97) * 0.4) * totalShake
         : 0;
 
-    const patterns = getMaterialPatterns(ctx);
+    // Slight +56 Z camera tilt shows full vertical 3D building facades rising right beside the sidewalk!
+    this.camera.position.set(this.camX + shakeX, this.camHeight, this.camZ + 62 + shakeZ);
+    this.camera.lookAt(this.camX + shakeX, 0, this.camZ + shakeZ);
 
-    ctx.fillStyle = theme.mode === "dark" ? "#0f1117" : "#dbe4ee";
-    ctx.fillRect(0, 0, width, height);
+    this.applyEnvironmentLighting(weather, timeOfDay, nowMs);
+    this.webglRenderer.render(this.scene, this.camera);
 
-    ctx.save();
-    ctx.translate(width * 0.5 + shakeX, height * 0.5 + shakeY);
-    ctx.scale(this.camZoom, this.camZoom);
-    ctx.translate(-this.camX, -this.camY);
+    // 2D Overlay pass: particles, diegetic ring, callouts, weather, speedlines, minimap
+    const ctx = this.overlayCtx;
+    ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. Textured ground material + terrain height contours
-    const halfW = (width / this.camZoom) * 0.65;
-    const halfH = (height / this.camZoom) * 0.65;
-    const groundPat =
-      track.groundMaterial === "concrete"
-        ? patterns.concrete
-        : track.groundMaterial === "grass"
-          ? patterns.grass
-          : track.groundMaterial === "water"
-            ? patterns.water
-            : track.groundMaterial === "sand"
-              ? patterns.sand
-              : track.groundMaterial === "tarmac"
-                ? patterns.tarmac
-                : patterns.urbanDark;
-    ctx.fillStyle = groundPat;
-    ctx.fillRect(this.camX - halfW, this.camY - halfH, halfW * 2, halfH * 2);
-
-    if (track.heightAmplitude >= 20) {
-      this.drawTerrainHeightContours(ctx, track, halfW, halfH);
-    }
-
-    // 2. GTA Track surface
-    this.drawTrack(ctx, track, nowMs, weather, patterns);
-
-    // 3. Persistent skid marks
-    ctx.drawImage(
-      this.skidCanvas,
-      this.skidMinX,
-      this.skidMinY,
-      this.skidCanvas.width / this.skidScale,
-      this.skidCanvas.height / this.skidScale
-    );
-
-    // 4. Directional building shadows
-    this.drawBuildingShadows(ctx, track, halfW, halfH, timeOfDay);
-
-    // 5. Rain puddle splashes
+    // Puddle splashes
     for (const sp of this.splashes) {
+      const p = this.projectWorldToScreen(sp.x, 1, sp.z);
       ctx.strokeStyle = `rgba(186, 230, 253, ${(sp.life / sp.maxLife) * 0.42})`;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, sp.r * 0.9, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // 6. Smoke & shockwaves
+    // Smoke puffs
     for (const s of this.smoke) {
+      const p = this.projectWorldToScreen(s.x, s.y, s.z);
       ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
       ctx.fillStyle = s.color;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, s.radius * 1.15, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
 
+    // Shockwave rings
     for (const sw of this.shockwaves) {
+      const p = this.projectWorldToScreen(sw.x, 2, sw.z);
       ctx.globalAlpha = Math.max(0, sw.life / sw.maxLife);
       ctx.strokeStyle = sw.color;
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, sw.radius * 1.25, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
 
-    // 7. Remote peers & Cars
-    for (const peer of remotePeers) {
-      this.drawRemotePeer(ctx, peer);
-    }
-    for (const car of cars) {
-      if (!car.isPlayer) this.drawCar(ctx, car);
-    }
-    this.drawCar(ctx, player);
-    this.drawPlayerDiegeticArc(ctx, player);
-
     // Sparks
     for (const sp of this.sparks) {
+      const p = this.projectWorldToScreen(sp.x, sp.y, sp.z);
       ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
       ctx.strokeStyle = sp.color;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.moveTo(sp.x, sp.y);
-      ctx.lineTo(sp.x - sp.vx * 0.032, sp.y - sp.vy * 0.032);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - sp.vx * 0.036, p.y - sp.vz * 0.036);
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
 
-    // 8. Roadside 3D street props + GTA 2.5D Extruded Buildings (painter's sort)
-    this.drawStreetProps3D(ctx, track, halfW, halfH, timeOfDay);
-    this.drawBuildings3D(ctx, track, halfW, halfH, timeOfDay);
+    // Rival / peer nameplates
+    for (const car of cars) {
+      if (car.isPlayer) continue;
+      const p = this.projectWorldToScreen(car.x, 18, car.y - 18);
+      ctx.save();
+      ctx.font = "700 11px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "rgba(15,23,42,0.78)";
+      ctx.fillRect(p.x - 32, p.y - 11, 64, 15);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(car.name.slice(0, 11), p.x, p.y);
+      ctx.restore();
+    }
+    for (const peer of remotePeers) {
+      const p = this.projectWorldToScreen(peer.x, 18, peer.y - 18);
+      ctx.save();
+      ctx.font = "700 11px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillText(peer.sender.slice(0, 12), p.x, p.y);
+      ctx.restore();
+    }
 
-    // 9. World callouts above roofs
+    // Diegetic charge & combo ring around player
+    this.drawPlayerDiegeticArc(ctx, player);
+
+    // Floating callouts
     for (const c of this.callouts) {
+      const p = this.projectWorldToScreen(c.x, c.y, c.z);
       const prog = 1 - c.life / c.maxLife;
       const pop = prog < 0.16 ? 0.65 + (prog / 0.16) * 0.55 : 1.2 - prog * 0.2;
       ctx.save();
       ctx.globalAlpha = Math.min(1, c.life * 2.2);
-      ctx.translate(c.x, c.y);
+      ctx.translate(p.x, p.y);
       ctx.scale(c.scale * pop, c.scale * pop);
       ctx.font = "900 18px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "center";
@@ -883,15 +1677,8 @@ export class DriftRenderer {
       ctx.restore();
     }
 
-    ctx.restore();
+    this.drawWeatherOverlay(ctx, this.width, this.height, weather);
 
-    // 10. Day / Sunset / Night Lighting Overlay
-    this.drawDayNightLighting(ctx, width, height, track, cars, timeOfDay, shakeX, shakeY);
-
-    // 11. Weather Overlay
-    this.drawWeatherOverlay(ctx, width, height, weather);
-
-    // 12. Boost speedlines
     if (player.boosting || speed > 580) {
       const lineCol =
         player.nitroBurstTimer > 0
@@ -901,755 +1688,40 @@ export class DriftRenderer {
             : player.miniTurboTimer > 0
               ? "#d946ef"
               : theme.accent;
-      this.drawSpeedlines(ctx, width, height, lineCol);
+      this.drawSpeedlines(ctx, this.width, this.height, lineCol);
     }
 
-    // 13. Minimap bottom-right
-    this.drawMinimap(ctx, width, height, track, cars, theme);
-  }
-
-  private drawTerrainHeightContours(
-    ctx: CanvasRenderingContext2D,
-    track: RaceTrack,
-    halfW: number,
-    halfH: number
-  ): void {
-    const step = 160;
-    const sx = Math.floor((this.camX - halfW) / step) * step;
-    const ex = this.camX + halfW;
-    const sy = Math.floor((this.camY - halfH) / step) * step;
-    const ey = this.camY + halfH;
-
-    for (let x = sx; x <= ex; x += step) {
-      for (let y = sy; y <= ey; y += step) {
-        const h = sampleTerrainHeight(track, x, y);
-        if (Math.abs(h) < 12) continue;
-        ctx.fillStyle =
-          h > 0
-            ? `rgba(255, 255, 255, ${Math.min(0.08, (h / track.heightAmplitude) * 0.07)})`
-            : `rgba(0, 0, 0, ${Math.min(0.14, (-h / track.heightAmplitude) * 0.12)})`;
-        ctx.beginPath();
-        ctx.arc(x, y, step * 0.72, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  }
-
-  private drawTrack(
-    ctx: CanvasRenderingContext2D,
-    track: RaceTrack,
-    nowMs: number,
-    weather: WeatherKind,
-    patterns: ReturnType<typeof getMaterialPatterns>
-  ): void {
-    const pts = track.points;
-    const n = pts.length;
-    const half = track.roadWidth * 0.5;
-    const wet = weather === "rain" || weather === "storm";
-
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const p = pts[i]!;
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    }
-    ctx.closePath();
-
-    // Raised GTA city sidewalks vs gravel shoulders
-    if (track.roadStyle === "city") {
-      ctx.strokeStyle = "#1e293b";
-      ctx.lineWidth = track.roadWidth + 114;
-      ctx.stroke();
-
-      ctx.strokeStyle = patterns.concrete;
-      ctx.lineWidth = track.roadWidth + 96;
-      ctx.stroke();
-    } else if (track.roadStyle === "highway") {
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = track.roadWidth + 110;
-      ctx.stroke();
-
-      ctx.strokeStyle = patterns.urbanDark;
-      ctx.lineWidth = track.roadWidth + 94;
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = "#475569";
-      ctx.lineWidth = track.roadWidth + 114;
-      ctx.stroke();
-
-      ctx.strokeStyle = patterns.gravel;
-      ctx.lineWidth = track.roadWidth + 96;
-      ctx.stroke();
-    }
-
-    ctx.strokeStyle = wet ? patterns.asphaltWet : patterns.asphaltDry;
-    ctx.lineWidth = track.roadWidth;
-    ctx.stroke();
-
-    if (wet) {
-      ctx.save();
-      ctx.strokeStyle = "rgba(125, 211, 252, 0.08)";
-      ctx.lineWidth = track.roadWidth * 0.45;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Center dashed line (or runway centerline)
-    ctx.save();
-    ctx.setLineDash(track.roadStyle === "runway" ? [46, 26] : [28, 30]);
-    ctx.strokeStyle = track.palette.line;
-    ctx.lineWidth = track.roadStyle === "runway" ? 6 : 3;
-    ctx.stroke();
-    ctx.restore();
-
-    // Crosswalks on city roads near start and halfway
-    if (track.roadStyle === "city") {
-      for (const idx of [6, Math.floor(n * 0.5)]) {
-        const pt = pts[idx % n]!;
-        ctx.save();
-        ctx.translate(pt.x, pt.y);
-        ctx.rotate(Math.atan2(pt.ty, pt.tx));
-        ctx.fillStyle = "rgba(248, 250, 252, 0.48)";
-        for (let y = -half + 14; y < half - 14; y += 22) {
-          ctx.fillRect(-10, y, 20, 11);
-        }
-        ctx.restore();
-      }
-    }
-
-    // Striped apex curbs
-    for (let i = 0; i < n; i += 2) {
-      const p = pts[i]!;
-      if (Math.abs(p.curvature) < 0.00125) continue;
-      const pNext = pts[(i + 2) % n]!;
-      const side = p.curvature >= 0 ? 1 : -1;
-      const ax = p.x + p.nx * side * (half + 4);
-      const ay = p.y + p.ny * side * (half + 4);
-      const bx = pNext.x + pNext.nx * side * (half + 4);
-      const by = pNext.y + pNext.ny * side * (half + 4);
-      ctx.strokeStyle = (i / 2) % 2 === 0 ? track.palette.curbA : track.palette.curbB;
-      ctx.lineWidth = 10;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
-    }
-
-    // Clipping Zones
-    for (const cz of track.clippingZones) {
-      const isFlashing = (this.clipFlashUntil.get(cz.id) ?? 0) > nowMs;
-      const offset = cz.side * (half - (cz.kind === "apex" ? 16 : -26));
-      const baseColor = cz.kind === "apex" ? track.palette.apexGlow : track.palette.wallGlow;
-
-      ctx.save();
-      ctx.strokeStyle = isFlashing ? "#ffffff" : baseColor;
-      ctx.lineWidth = isFlashing ? 11 : 7;
-      ctx.globalAlpha = isFlashing ? 0.95 : 0.72;
-      ctx.beginPath();
-      let started = false;
-      let idx = cz.startIdx;
-      for (let step = 0; step < 30; step++) {
-        const pt = pts[idx]!;
-        const zx = pt.x + pt.nx * offset;
-        const zy = pt.y + pt.ny * offset;
-        if (!started) {
-          ctx.moveTo(zx, zy);
-          started = true;
-        } else {
-          ctx.lineTo(zx, zy);
-        }
-        if (idx === cz.endIdx) break;
-        idx = (idx + 1) % n;
-      }
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Nitro Boost Pads
-    const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.008);
-    for (const pad of track.boostPads) {
-      ctx.save();
-      ctx.translate(pad.x, pad.y);
-      ctx.rotate(pad.angle);
-      ctx.fillStyle = `rgba(14, 165, 233, ${0.22 * pulse})`;
-      ctx.beginPath();
-      ctx.roundRect(-24, -18, 48, 36, 8);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(56, 189, 248, ${0.85 * pulse})`;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      for (const cx of [-9, 4]) {
-        ctx.beginPath();
-        ctx.moveTo(cx - 5, -9);
-        ctx.lineTo(cx + 6, 0);
-        ctx.lineTo(cx - 5, 9);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    // Checkered Start/Finish line
-    const p0 = pts[0]!;
-    const squares = 10;
-    const sqSize = track.roadWidth / squares;
-    ctx.save();
-    ctx.translate(p0.x, p0.y);
-    ctx.rotate(Math.atan2(p0.ty, p0.tx));
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < squares; c++) {
-        ctx.fillStyle = (r + c) % 2 === 0 ? "#f8fafc" : "#0f172a";
-        ctx.fillRect((r - 1) * sqSize, -half + c * sqSize, sqSize, sqSize);
-      }
-    }
-    ctx.restore();
-  }
-
-  private drawStreetProps3D(
-    ctx: CanvasRenderingContext2D,
-    track: RaceTrack,
-    halfW: number,
-    halfH: number,
-    timeOfDay: TimeOfDay
-  ): void {
-    const visible: StreetProp[] = [];
-    for (const p of track.streetProps) {
-      if (Math.abs(p.x - this.camX) <= halfW + 140 && Math.abs(p.y - this.camY) <= halfH + 140) {
-        visible.push(p);
-      }
-    }
-    for (const p of visible) {
-      const ext = 1 + p.height * 0.0017;
-      const topX = this.camX + (p.x - this.camX) * ext;
-      const topY = this.camY + (p.y - this.camY) * ext;
-
-      if (p.kind === "tree" || p.kind === "palm") {
-        ctx.fillStyle = "rgba(0,0,0,0.28)";
-        ctx.beginPath();
-        ctx.arc(p.x + 8, p.y + 8, 16, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = "#5c4033";
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(topX, topY);
-        ctx.stroke();
-
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(topX, topY, p.kind === "palm" ? 15 : 18, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "rgba(255,255,255,0.14)";
-        ctx.beginPath();
-        ctx.arc(topX - 4, topY - 4, 8, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.strokeStyle = "#64748b";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(topX, topY);
-        ctx.stroke();
-
-        ctx.fillStyle = timeOfDay === "day" ? "#e2e8f0" : p.color;
-        ctx.beginPath();
-        ctx.arc(topX, topY, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  }
-
-  private drawBuildingShadows(
-    ctx: CanvasRenderingContext2D,
-    track: RaceTrack,
-    halfW: number,
-    halfH: number,
-    timeOfDay: TimeOfDay
-  ): void {
-    const sunDx = timeOfDay === "sunset" ? 0.62 : timeOfDay === "day" ? 0.34 : 0.22;
-    const sunDy = timeOfDay === "sunset" ? 0.42 : timeOfDay === "day" ? 0.36 : 0.25;
-    const shadowAlpha = timeOfDay === "night" ? 0.24 : timeOfDay === "sunset" ? 0.32 : 0.26;
-    ctx.fillStyle = `rgba(6, 8, 14, ${shadowAlpha})`;
-
-    for (const b of track.buildings) {
-      if (Math.abs(b.x - this.camX) > halfW + 440 || Math.abs(b.y - this.camY) > halfH + 440) continue;
-      const base = getFootprintCorners(b.x, b.y, b.w, b.h, b.rot);
-      const sx = sunDx * b.height;
-      const sy = sunDy * b.height;
-      const proj = base.map((p) => ({ x: p.x + sx, y: p.y + sy }));
-
-      for (let i = 0; i < 4; i++) {
-        const a = base[i]!;
-        const bPt = base[(i + 1) % 4]!;
-        const pa = proj[i]!;
-        const pb = proj[(i + 1) % 4]!;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(bPt.x, bPt.y);
-        ctx.lineTo(pb.x, pb.y);
-        ctx.lineTo(pa.x, pa.y);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-  }
-
-  private drawBuildings3D(
-    ctx: CanvasRenderingContext2D,
-    track: RaceTrack,
-    halfW: number,
-    halfH: number,
-    timeOfDay: TimeOfDay
-  ): void {
-    const visible: BuildingDef[] = [];
-    for (const b of track.buildings) {
-      if (Math.abs(b.x - this.camX) <= halfW + 380 && Math.abs(b.y - this.camY) <= halfH + 380) {
-        visible.push(b);
-      }
-    }
-
-    visible.sort((a, b) => {
-      const da = (a.x - this.camX) * (a.x - this.camX) + (a.y - this.camY) * (a.y - this.camY);
-      const db = (b.x - this.camX) * (b.x - this.camX) + (b.y - this.camY) * (b.y - this.camY);
-      return db - da;
-    });
-
-    for (const b of visible) {
-      const base = getFootprintCorners(b.x, b.y, b.w, b.h, b.rot);
-      const tier1Roof = this.drawPrismTier(ctx, b, base, b.height, 0, timeOfDay, true, false);
-      if (b.tierHeight && b.tierHeight > 10) {
-        const rcx = tier1Roof.reduce((s, p) => s + p.x, 0) / 4;
-        const rcy = tier1Roof.reduce((s, p) => s + p.y, 0) / 4;
-        const shrunk1 = tier1Roof.map((p) => ({
-          x: rcx + (p.x - rcx) * 0.66,
-          y: rcy + (p.y - rcy) * 0.66
-        }));
-        const tier2Roof = this.drawPrismTier(ctx, b, shrunk1, b.tierHeight, b.height, timeOfDay, true, true);
-        if (b.tier2Height && b.tier2Height > 10) {
-          const r2x = tier2Roof.reduce((s, p) => s + p.x, 0) / 4;
-          const r2y = tier2Roof.reduce((s, p) => s + p.y, 0) / 4;
-          const shrunk2 = tier2Roof.map((p) => ({
-            x: r2x + (p.x - r2x) * 0.56,
-            y: r2y + (p.y - r2y) * 0.56
-          }));
-          this.drawPrismTier(ctx, b, shrunk2, b.tier2Height, b.height + b.tierHeight, timeOfDay, false, true);
-        }
-      }
-    }
-  }
-
-  private drawPrismTier(
-    ctx: CanvasRenderingContext2D,
-    b: BuildingDef,
-    base: Vec2[],
-    height: number,
-    baseElevation: number,
-    timeOfDay: TimeOfDay,
-    drawWindows: boolean,
-    isUpperTier: boolean
-  ): Vec2[] {
-    const ext = 1 + height * 0.0017;
-    const roof = base.map((p) => ({
-      x: this.camX + (p.x - this.camX) * ext,
-      y: this.camY + (p.y - this.camY) * ext
-    }));
-
-    const ambientBoost = timeOfDay === "day" ? 1.15 : timeOfDay === "sunset" ? 0.92 : 0.72;
-
-    for (let i = 0; i < 4; i++) {
-      const p0 = base[i]!;
-      const p1 = base[(i + 1) % 4]!;
-      const ex = p1.x - p0.x;
-      const ey = p1.y - p0.y;
-      const nx = ey;
-      const ny = -ex;
-      const toCamX = this.camX - (p0.x + p1.x) * 0.5;
-      const toCamY = this.camY - (p0.y + p1.y) * 0.5;
-      if (nx * toCamX + ny * toCamY <= 0) continue;
-
-      const r0 = roof[i]!;
-      const r1 = roof[(i + 1) % 4]!;
-      const nLen = Math.hypot(nx, ny) || 1;
-      const sunDot = (nx / nLen) * -0.55 + (ny / nLen) * -0.75;
-      const shade = Math.max(0.42, Math.min(1.18, (0.76 + sunDot * 0.25) * ambientBoost));
-
-      ctx.fillStyle = shadeHex(b.baseColor, shade);
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineTo(r1.x, r1.y);
-      ctx.lineTo(r0.x, r0.y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = "rgba(10, 12, 18, 0.38)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      // Ground-floor storefront awning / lobby glass band
-      if (b.hasStorefront && baseElevation === 0) {
-        const sf = 0.14;
-        ctx.fillStyle = timeOfDay === "day" ? "rgba(148, 163, 184, 0.35)" : "rgba(253, 224, 71, 0.36)";
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.lineTo(p1.x + (r1.x - p1.x) * sf, p1.y + (r1.y - p1.y) * sf);
-        ctx.lineTo(p0.x + (r0.x - p0.x) * sf, p0.y + (r0.y - p0.y) * sf);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      // Style-specific windows / facade bands
-      if (
-        drawWindows &&
-        (b.style === "skyscraper" ||
-          b.style === "neon_tower" ||
-          b.style === "pagoda_block" ||
-          b.style === "casino" ||
-          b.style === "terminal" ||
-          b.style === "atc_tower")
-      ) {
-        const floors = Math.max(2, Math.min(7, Math.floor(height / 40)));
-        const cols = Math.max(2, Math.min(7, Math.floor(Math.hypot(ex, ey) / 28)));
-        const winLitColor =
-          timeOfDay === "day"
-            ? "rgba(125, 211, 252, 0.42)"
-            : timeOfDay === "sunset"
-              ? "rgba(253, 224, 71, 0.62)"
-              : b.style === "neon_tower" || b.style === "casino" || b.style === "pagoda_block"
-                ? b.accentColor
-                : "rgba(254, 240, 138, 0.76)";
-
-        ctx.fillStyle = winLitColor;
-        for (let f = 1; f <= floors; f++) {
-          const vf = f / (floors + 1);
-          for (let c = 1; c <= cols; c++) {
-            if (((b.seed + f * 17 + c * 31 + i * 7) % 11) < 3) continue;
-            const uf = c / (cols + 1);
-            const bx = p0.x + (p1.x - p0.x) * uf;
-            const by = p0.y + (p1.y - p0.y) * uf;
-            const rx = r0.x + (r1.x - r0.x) * uf;
-            const ry = r0.y + (r1.y - r0.y) * uf;
-            const wx = bx + (rx - bx) * vf;
-            const wy = by + (ry - by) * vf;
-            ctx.fillRect(wx - 2.3, wy - 2.3, 4.6, 4.6);
-          }
-        }
-      }
-    }
-
-    // Roof polygon
-    const roofShade = timeOfDay === "day" ? 1.12 : timeOfDay === "sunset" ? 0.95 : 0.78;
-    ctx.fillStyle = shadeHex(b.roofColor, roofShade);
-    ctx.beginPath();
-    ctx.moveTo(roof[0]!.x, roof[0]!.y);
-    ctx.lineTo(roof[1]!.x, roof[1]!.y);
-    ctx.lineTo(roof[2]!.x, roof[2]!.y);
-    ctx.lineTo(roof[3]!.x, roof[3]!.y);
-    ctx.closePath();
-    ctx.fill();
-
-    const neonTrim =
-      b.style === "neon_tower" ||
-      b.style === "casino" ||
-      b.style === "pagoda_block" ||
-      (b.style === "skyscraper" && timeOfDay !== "day");
-    ctx.strokeStyle = neonTrim ? b.accentColor : "rgba(255, 255, 255, 0.16)";
-    ctx.lineWidth = neonTrim ? 2.1 : 1.2;
-    ctx.stroke();
-
-    // Rooftop details (Helipad, HVAC, Radar, Container ridges)
-    const rcx = (roof[0]!.x + roof[1]!.x + roof[2]!.x + roof[3]!.x) * 0.25;
-    const rcy = (roof[0]!.y + roof[1]!.y + roof[2]!.y + roof[3]!.y) * 0.25;
-    if ((b.hasHelipad || b.style === "atc_tower") && (!b.tierHeight || isUpperTier)) {
-      ctx.strokeStyle = b.style === "atc_tower" ? "#38bdf8" : "rgba(248, 250, 252, 0.48)";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(rcx, rcy, Math.min(b.w, b.h) * 0.22, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = "rgba(248, 250, 252, 0.52)";
-      ctx.font = "900 12px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(b.style === "atc_tower" ? "+" : "H", rcx, rcy);
-    } else if (b.style === "container") {
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.25)";
-      ctx.lineWidth = 2;
-      for (let k = 1; k <= 4; k++) {
-        const f = k / 5;
-        ctx.beginPath();
-        ctx.moveTo(roof[0]!.x + (roof[1]!.x - roof[0]!.x) * f, roof[0]!.y + (roof[1]!.y - roof[0]!.y) * f);
-        ctx.lineTo(roof[3]!.x + (roof[2]!.x - roof[3]!.x) * f, roof[3]!.y + (roof[2]!.y - roof[3]!.y) * f);
-        ctx.stroke();
-      }
-    }
-
-    return roof;
-  }
-
-  private drawCar(ctx: CanvasRenderingContext2D, car: CarState): void {
-    ctx.save();
-    ctx.translate(car.x, car.y);
-    ctx.rotate(car.angle);
-
-    const scaleX = 1 - car.squash * 0.11 + car.bodyPitch * 0.04;
-    const scaleY = 1 + car.squash * 0.11 - Math.abs(car.bodyRoll) * 0.04;
-    ctx.scale(scaleX, scaleY);
-
-    ctx.save();
-    ctx.translate(-car.bodyPitch * 4 + 3, car.bodyRoll * 5 + 4);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
-    ctx.beginPath();
-    ctx.roundRect(-22, -12, 44, 24, 6);
-    ctx.fill();
-    ctx.restore();
-
-    const drawWheel = (wx: number, wy: number, steer: number): void => {
-      ctx.save();
-      ctx.translate(wx, wy);
-      ctx.rotate(steer);
-      ctx.fillStyle = "#0b0d12";
-      ctx.fillRect(-5, -2.6, 10, 5.2);
-      ctx.restore();
-    };
-    drawWheel(13, -11.5, car.steerAngle);
-    drawWheel(13, 11.5, car.steerAngle);
-    drawWheel(-13, -11.5, 0);
-    drawWheel(-13, 11.5, 0);
-
-    ctx.translate(car.bodyPitch * 1.8, car.bodyRoll * 2.4);
-
-    ctx.fillStyle = car.color;
-    ctx.beginPath();
-    ctx.moveTo(-21, -11);
-    ctx.lineTo(14, -11);
-    ctx.lineTo(22, -7);
-    ctx.lineTo(23, 0);
-    ctx.lineTo(22, 7);
-    ctx.lineTo(14, 11);
-    ctx.lineTo(-21, 11);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = car.accent;
-    ctx.fillRect(-20, -2.4, 41, 4.8);
-
-    ctx.fillStyle = "#0f172a";
-    ctx.beginPath();
-    ctx.moveTo(-9, -8);
-    ctx.lineTo(7, -7.5);
-    ctx.lineTo(11, 0);
-    ctx.lineTo(7, 7.5);
-    ctx.lineTo(-9, 8);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = car.miniTurboTier > 0 ? TIER_COLORS[car.miniTurboTier] : "#111827";
-    ctx.fillRect(-23, -11.5, 4.5, 23);
-
-    ctx.fillStyle = "rgba(254, 249, 195, 0.9)";
-    ctx.fillRect(20, -8.5, 2.5, 4);
-    ctx.fillRect(20, 4.5, 2.5, 4);
-
-    if (car.drifting || car.wallGrindTimer > 0) {
-      ctx.fillStyle = "#ef4444";
-      ctx.shadowColor = "#ef4444";
-      ctx.shadowBlur = 10;
-      ctx.fillRect(-22, -9.5, 2.5, 5);
-      ctx.fillRect(-22, 4.5, 2.5, 5);
-      ctx.shadowBlur = 0;
-    }
-
-    if (car.boosting) {
-      const flameLen = (car.nitroBurstTimer > 0 ? 24 : 13) + Math.random() * 14;
-      const flameCol =
-        car.nitroBurstTimer > 0
-          ? "#22d3ee"
-          : car.overboosting
-            ? "#facc15"
-            : car.miniTurboTimer > 0
-              ? "#d946ef"
-              : "#38bdf8";
-      ctx.fillStyle = flameCol;
-      ctx.beginPath();
-      ctx.moveTo(-22, -6);
-      ctx.lineTo(-22 - flameLen, -4);
-      ctx.lineTo(-22, -2);
-      ctx.moveTo(-22, 2);
-      ctx.lineTo(-22 - flameLen, 4);
-      ctx.lineTo(-22, 6);
-      ctx.fill();
-    }
-
-    if (car.drafting) {
-      ctx.strokeStyle = "rgba(186, 230, 253, 0.55)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(28, -14);
-      ctx.lineTo(-10, -14);
-      ctx.moveTo(28, 14);
-      ctx.lineTo(-10, 14);
-      ctx.stroke();
-    }
-
-    ctx.restore();
-
-    if (!car.isPlayer) {
-      ctx.save();
-      ctx.font = "700 11px system-ui, -apple-system, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillStyle = "rgba(15,23,42,0.75)";
-      ctx.fillRect(car.x - 32, car.y - 30, 64, 15);
-      ctx.fillStyle = "#f8fafc";
-      ctx.fillText(car.name.slice(0, 11), car.x, car.y - 19);
-      ctx.restore();
-    }
+    this.drawMinimap(ctx, this.width, this.height, _track, cars, theme);
   }
 
   private drawPlayerDiegeticArc(ctx: CanvasRenderingContext2D, player: CarState): void {
     if (player.driftCharge <= 0.05 && player.comboGraceTimer <= 0) return;
+    const sp = this.projectWorldToScreen(player.x, 4, player.y);
 
     ctx.save();
-    ctx.translate(player.x, player.y);
-
+    ctx.translate(sp.x, sp.y);
     if (player.driftCharge > 0.05) {
       const chargeFrac = Math.min(1, player.driftCharge / 2.95);
       const col = TIER_COLORS[player.miniTurboTier];
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = "rgba(15, 23, 42, 0.45)";
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.55)";
       ctx.beginPath();
-      ctx.arc(0, 0, 32, Math.PI * 0.65, Math.PI * 1.35);
+      ctx.arc(0, 0, 44, Math.PI * 0.65, Math.PI * 1.35);
       ctx.stroke();
 
       ctx.strokeStyle = col;
       ctx.beginPath();
-      ctx.arc(0, 0, 32, Math.PI * 0.65, Math.PI * (0.65 + 0.7 * chargeFrac));
+      ctx.arc(0, 0, 44, Math.PI * 0.65, Math.PI * (0.65 + 0.7 * chargeFrac));
       ctx.stroke();
     }
 
     if (player.comboGraceTimer > 0 && player.activeDrift > 0) {
       const graceFrac = Math.min(1, player.comboGraceTimer / 2.25);
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 4;
       ctx.strokeStyle = "#38bdf8";
       ctx.beginPath();
-      ctx.arc(0, 0, 32, -Math.PI * 0.35, -Math.PI * 0.35 + Math.PI * 0.7 * graceFrac);
+      ctx.arc(0, 0, 44, -Math.PI * 0.35, -Math.PI * 0.35 + Math.PI * 0.7 * graceFrac);
       ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
-  private drawRemotePeer(ctx: CanvasRenderingContext2D, peer: RemotePeerState): void {
-    ctx.save();
-    ctx.globalAlpha = 0.75;
-    ctx.translate(peer.x, peer.y);
-    ctx.rotate(peer.angle);
-    ctx.fillStyle = peer.color;
-    ctx.beginPath();
-    ctx.roundRect(-21, -11, 43, 22, 5);
-    ctx.fill();
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(-7, -7, 15, 14);
-    ctx.restore();
-
-    ctx.save();
-    ctx.font = "700 11px system-ui, -apple-system, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#38bdf8";
-    ctx.fillText(peer.sender.slice(0, 12), peer.x, peer.y - 21);
-    ctx.restore();
-  }
-
-  private drawDayNightLighting(
-    ctx: CanvasRenderingContext2D,
-    width: number,
-    height: number,
-    track: RaceTrack,
-    cars: CarState[],
-    timeOfDay: TimeOfDay,
-    shakeX: number,
-    shakeY: number
-  ): void {
-    if (timeOfDay === "day") return;
-
-    if (timeOfDay === "sunset") {
-      const grad = ctx.createLinearGradient(0, 0, width, height);
-      grad.addColorStop(0, "rgba(249, 115, 22, 0.16)");
-      grad.addColorStop(0.55, "rgba(217, 70, 239, 0.08)");
-      grad.addColorStop(1, "rgba(30, 27, 75, 0.22)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, width, height);
-      return;
-    }
-
-    if (this.lightCanvas.width !== Math.floor(width) || this.lightCanvas.height !== Math.floor(height)) {
-      this.lightCanvas.width = Math.max(1, Math.floor(width));
-      this.lightCanvas.height = Math.max(1, Math.floor(height));
-    }
-    const lc = this.lightCtx;
-    lc.clearRect(0, 0, this.lightCanvas.width, this.lightCanvas.height);
-    lc.globalCompositeOperation = "source-over";
-    lc.fillStyle = "rgba(6, 10, 24, 0.56)";
-    lc.fillRect(0, 0, this.lightCanvas.width, this.lightCanvas.height);
-
-    lc.save();
-    lc.translate(width * 0.5 + shakeX, height * 0.5 + shakeY);
-    lc.scale(this.camZoom, this.camZoom);
-    lc.translate(-this.camX, -this.camY);
-    lc.globalCompositeOperation = "destination-out";
-
-    for (const car of cars) {
-      const cos = Math.cos(car.angle);
-      const sin = Math.sin(car.angle);
-      const fx = car.x + cos * 165;
-      const fy = car.y + sin * 165;
-      const g = lc.createRadialGradient(car.x + cos * 22, car.y + sin * 22, 16, fx, fy, 260);
-      g.addColorStop(0, "rgba(255,255,255,0.95)");
-      g.addColorStop(1, "rgba(255,255,255,0)");
-      lc.fillStyle = g;
-      lc.beginPath();
-      lc.moveTo(car.x + cos * 16, car.y + sin * 16);
-      lc.arc(car.x + cos * 16, car.y + sin * 16, 285, car.angle - 0.48, car.angle + 0.48);
-      lc.closePath();
-      lc.fill();
-
-      const halo = lc.createRadialGradient(car.x, car.y, 12, car.x, car.y, 85);
-      halo.addColorStop(0, "rgba(255,255,255,0.8)");
-      halo.addColorStop(1, "rgba(255,255,255,0)");
-      lc.fillStyle = halo;
-      lc.beginPath();
-      lc.arc(car.x, car.y, 85, 0, Math.PI * 2);
-      lc.fill();
-    }
-
-    for (const pad of track.boostPads) {
-      const pg = lc.createRadialGradient(pad.x, pad.y, 10, pad.x, pad.y, 95);
-      pg.addColorStop(0, "rgba(255,255,255,0.85)");
-      pg.addColorStop(1, "rgba(255,255,255,0)");
-      lc.fillStyle = pg;
-      lc.beginPath();
-      lc.arc(pad.x, pad.y, 95, 0, Math.PI * 2);
-      lc.fill();
-    }
-    lc.restore();
-
-    ctx.drawImage(this.lightCanvas, 0, 0);
-
-    ctx.save();
-    ctx.translate(width * 0.5 + shakeX, height * 0.5 + shakeY);
-    ctx.scale(this.camZoom, this.camZoom);
-    ctx.translate(-this.camX, -this.camY);
-    ctx.globalCompositeOperation = "lighter";
-    for (const car of cars) {
-      const cos = Math.cos(car.angle);
-      const sin = Math.sin(car.angle);
-      ctx.fillStyle = "rgba(254, 243, 199, 0.09)";
-      ctx.beginPath();
-      ctx.moveTo(car.x + cos * 18, car.y + sin * 18);
-      ctx.arc(car.x + cos * 18, car.y + sin * 18, 230, car.angle - 0.36, car.angle + 0.36);
-      ctx.closePath();
-      ctx.fill();
     }
     ctx.restore();
   }
@@ -1680,8 +1752,8 @@ export class DriftRenderer {
     if (weather === "rain" || weather === "storm") {
       const count = weather === "storm" ? this.rainDrops.length : Math.floor(this.rainDrops.length * 0.65);
       ctx.save();
-      ctx.strokeStyle = weather === "storm" ? "rgba(186, 230, 253, 0.34)" : "rgba(186, 230, 253, 0.24)";
-      ctx.lineWidth = weather === "storm" ? 1.6 : 1.2;
+      ctx.strokeStyle = weather === "storm" ? "rgba(186, 230, 253, 0.38)" : "rgba(186, 230, 253, 0.26)";
+      ctx.lineWidth = weather === "storm" ? 1.7 : 1.25;
       ctx.beginPath();
       for (let i = 0; i < count; i++) {
         const r = this.rainDrops[i]!;

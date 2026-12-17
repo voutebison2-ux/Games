@@ -265,7 +265,7 @@ function generateBuildingsAndProps(
 ): { buildings: BuildingDef[]; streetProps: StreetProp[] } {
   const buildings: BuildingDef[] = [];
   const streetProps: StreetProp[] = [];
-  const minClearance = roadWidth * 0.5 + 102;
+  const minClearance = roadWidth * 0.5 + 64;
   const seedMap: Record<TrackId, number> = {
     downtown: 1101,
     chinatown: 2202,
@@ -350,13 +350,13 @@ function generateBuildingsAndProps(
     }
   }
 
-  const step = id === "downtown" || id === "chinatown" || id === "strip" ? 3 : 4;
+  const step = id === "downtown" || id === "chinatown" || id === "strip" || id === "canyon" ? 3 : 4;
   for (let i = 0; i < n; i += step) {
     const pt = points[i]!;
     const rot = Math.atan2(pt.ty, pt.tx);
 
     for (const side of [-1, 1] as const) {
-      const layers = id === "downtown" || id === "strip" || id === "chinatown" ? 2 : 1;
+      const layers = id === "downtown" || id === "strip" || id === "chinatown" || id === "canyon" ? 2 : 1;
       for (let layer = 0; layer < layers; layer++) {
         if (rng() < (id === "airport" ? 0.42 : 0.2)) continue;
 
@@ -450,13 +450,13 @@ function generateBuildingsAndProps(
           pal = expressPal[Math.floor(rng() * expressPal.length)]!;
         }
 
-        const extraDist = layer === 0 ? 48 + rng() * 82 : 225 + rng() * 125;
-        const offsetDist = minClearance + Math.max(w, h) * 0.55 + extraDist;
-        const cx = pt.x + pt.nx * side * offsetDist + (rng() - 0.5) * 32;
-        const cy = pt.y + pt.ny * side * offsetDist + (rng() - 0.5) * 32;
+        const extraDist = layer === 0 ? 4 + rng() * 24 : 165 + rng() * 85;
+        const offsetDist = minClearance + Math.max(w, h) * 0.52 + extraDist;
+        const cx = pt.x + pt.nx * side * offsetDist + (rng() - 0.5) * 18;
+        const cy = pt.y + pt.ny * side * offsetDist + (rng() - 0.5) * 18;
         const bRot = id === "canyon" ? rot + (rng() - 0.5) * 0.8 : rot;
 
-        if (!buildingClearsTrackAndPeers(points, buildings, cx, cy, w, h, bRot, minClearance)) {
+        if (!buildingClearsTrackAndPeers(points, buildings, cx, cy, w, h, bRot, roadWidth * 0.5 + 60)) {
           continue;
         }
 

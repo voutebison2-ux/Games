@@ -777,32 +777,63 @@ export function resolveCarCollisions(cars: CarState[]): void {
 export function computeAiInput(
   car: CarState,
   track: RaceTrack,
-  difficulty: BotDifficulty
+  difficulty: BotDifficulty,
+  playerProgress?: number
 ): CarControlInput {
   const pts = track.points;
   const n = pts.length;
   const speed = Math.hypot(car.vx, car.vy);
-  const lookAheadSteps = Math.round(clamp(speed / 44, 6, 17));
+  const lookAheadSteps = Math.round(clamp(speed / 38, 7, 19));
   const targetPt = pts[(car.trackIdx + lookAheadSteps) % n]!;
-  const farPt = pts[(car.trackIdx + lookAheadSteps + 10) % n]!;
+  const farPt = pts[(car.trackIdx + lookAheadSteps + 9) % n]!;
+  const apexPt = pts[(car.trackIdx + 10) % n]!;
 
-  const tx = targetPt.x + targetPt.nx * car.aiLaneOffset;
-  const ty = targetPt.y + targetPt.ny * car.aiLaneOffset;
+  // Apex-cutting racing line: dive toward inner apex on corner entry, swing wide on exit
+  const halfRoad = track.roadWidth * 0.5;
+  const upcomingCurv = Math.abs(apexPt.curvature) > Math.abs(targetPt.curvature) ? apexPt.curvature : targetPt.curvature;
+  const apexOffset =
+    Math.abs(upcomingCurv) > 0.0011
+      ? Math.sign(upcomingCurv) * halfRoad * 0.44
+      : car.aiLaneOffset * 0.45;
+
+  const tx = targetPt.x + targetPt.nx * apexOffset;
+  const ty = targetPt.y + targetPt.ny * apexOffset;
 
   const desiredAngle = Math.atan2(ty - car.y, tx - car.x);
   const angleErr = normalizeAngle(desiredAngle - car.angle);
-  const steer = clamp(angleErr * 2.25, -1, 1);
+  const steer = clamp(angleErr * 2.55, -1, 1);
 
   const cornerSeverity = Math.max(Math.abs(targetPt.curvature), Math.abs(farPt.curvature));
-  const diffScale = difficulty === "hard" ? 1.05 : difficulty === "easy" ? 0.8 : 0.92;
+  let diffScale = difficulty === "hard" ? 1.13 : difficulty === "easy" ? 0.94 : 1.05;
+
+  // Gentle competitive catch-up when trailing behind player on medium/hard
+  if (difficulty !== "easy" && playerProgress !== undefined && playerProgress - car.totalProgress > 0.12) {
+    const gap = Math.min(0.5, playerProgress - car.totalProgress - 0.12);
+    diffScale += gap * (difficulty === "hard" ? 0.18 : 0.13);
+  }
   car.aiSpeedScale = diffScale;
 
-  const handbrake = cornerSeverity > 0.0022 && speed > 340 && Math.abs(angleErr) > 0.25;
-  const throttle = cornerSeverity > 0.0028 && speed > 440 ? 0.45 : 1.0;
-  const straightClear = cornerSeverity < 0.00075 && Math.abs(angleErr) < 0.14;
-  const boost = straightClear && !car.nitroOverheated && car.nitro > 80 && car.nitroHeat < 82;
+  // Anti-stuck recovery if speed drops near a wall
+  if (speed < 75) {
+    const recPt = pts[(car.trackIdx + 4) % n]!;
+    const recAng = Math.atan2(recPt.y - car.y, recPt.x - car.x);
+    const recErr = normalizeAngle(recAng - car.angle);
+    return {
+      throttle: 1.0,
+      steer: clamp(recErr * 2.6, -1, 1),
+      handbrake: false,
+      boost: false,
+      nitroBurst: false
+    };
+  }
+
+  const handbrake = cornerSeverity > 0.0017 && speed > 310 && Math.abs(angleErr) > 0.22;
+  const throttle = cornerSeverity > 0.0029 && speed > 510 && Math.abs(angleErr) > 0.45 ? 0.72 : 1.0;
+  const straightClear = cornerSeverity < 0.00105 && Math.abs(angleErr) < 0.2;
+  const boost = straightClear && !car.nitroOverheated && car.nitro > 45 && car.nitroHeat < 84;
+  const burstThreshold = difficulty === "hard" ? 105 : difficulty === "medium" ? 145 : 999;
   const nitroBurst =
-    difficulty === "hard" && straightClear && !car.nitroOverheated && car.nitro >= 220 && car.nitroBurstTimer <= 0;
+    straightClear && !car.nitroOverheated && car.nitro >= burstThreshold && car.nitroBurstTimer <= 0;
 
   return { throttle, steer, handbrake, boost, nitroBurst };
 }

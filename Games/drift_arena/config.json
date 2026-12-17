@@ -1,8 +1,8 @@
 {
   "id": "drift_arena",
   "title": "Drift Arena",
-  "description": "Top-down 2D arcade racing & drifting with slip-angle physics, nitro boost, 3 circuits, AI rivals, EN/FR/DE localization, light/dark theme sync, CO-OP lobbies, encrypted stats, and 0.6B Race Engineer.",
-  "version": "1.0.0",
+  "description": "7 GTA-style 3D circuits with Three.js perspective buildings, live 3D map-preview voting (3 random of 7), procedural material textures, 3-cell nitro heat/burst mechanics, weather & day/night cycles, EN/FR/DE sync, theme sync, encrypted saves, and 0.6B Drift Coach.",
+  "version": "2.0.0",
   "entry": "game/index.html",
   "max_players_per_server": 6,
   "creator": "CO-OP",

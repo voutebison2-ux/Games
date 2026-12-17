@@ -84,8 +84,7 @@ function timeKey(tod: TimeOfDay): TranslationKey {
 
 export class ApexDriftApp {
   private root: HTMLElement;
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
+  private viewport: HTMLElement;
 
   private lang: Lang = coop.getLanguage();
   private theme: ThemePalette = coop.getTheme();
@@ -136,14 +135,12 @@ export class ApexDriftApp {
 
   constructor(root: HTMLElement) {
     this.root = root;
-    this.canvas = document.createElement("canvas");
-    this.canvas.id = "game-canvas";
-    const ctx = this.canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas 2D unavailable");
-    this.ctx = ctx;
-    this.root.appendChild(this.canvas);
+    this.viewport = document.createElement("div");
+    this.viewport.style.position = "absolute";
+    this.viewport.style.inset = "0";
+    this.root.appendChild(this.viewport);
 
-    this.renderer = new DriftRenderer(this.track);
+    this.renderer = new DriftRenderer(this.viewport, this.track);
     this.buildOverlayContainers();
     this.applyTheme(this.theme);
     this.setupGrid(true);
@@ -217,12 +214,9 @@ export class ApexDriftApp {
   }
 
   private handleResize(): void {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(320, this.root.clientWidth);
     const h = Math.max(240, this.root.clientHeight);
-    this.canvas.width = Math.floor(w * dpr);
-    this.canvas.height = Math.floor(h * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.renderer.resize(w, h);
   }
 
   private bindInputs(): void {
@@ -480,7 +474,9 @@ export class ApexDriftApp {
       while (this.accumulator >= FIXED_DT) {
         if (this.phase === "racing") this.raceElapsedMs += FIXED_DT * 1000;
         for (const car of this.cars) {
-          const inp = car.isPlayer ? pInput : computeAiInput(car, this.track, difficulty);
+          const inp = car.isPlayer
+            ? pInput
+            : computeAiInput(car, this.track, difficulty, this.player.totalProgress);
           stepCarPhysics(car, inp, this.track, FIXED_DT, events, this.raceElapsedMs, this.weather, this.cars);
         }
         resolveCarCollisions(this.cars);
@@ -522,7 +518,7 @@ export class ApexDriftApp {
     const w = Math.max(320, this.root.clientWidth);
     const h = Math.max(240, this.root.clientHeight);
     this.renderer.render(
-      this.ctx,
+      null,
       w,
       h,
       this.track,
@@ -718,7 +714,7 @@ export class ApexDriftApp {
             const unit = c === 1 ? t(lang, "voteVoteSingular") : t(lang, "voteVotes");
             return `
             <button type="button" class="vote-card ${selected ? "selected" : ""}" data-vote-opt="${opt.index}">
-              <canvas class="vote-preview" width="220" height="92" data-preview-opt="${opt.index}"></canvas>
+              <canvas class="vote-preview" width="240" height="108" data-preview-opt="${opt.index}"></canvas>
               <strong style="font-size:12px;">${t(lang, trackNameKey(opt.trackId))}</strong>
               <div class="vote-meta">
                 <span class="vote-tag">${t(lang, weatherKey(opt.weather))}</span>
