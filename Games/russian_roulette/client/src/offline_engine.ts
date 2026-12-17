@@ -244,9 +244,9 @@ export class OfflineRouletteEngine {
         this.turnSeq++;
         this.emitState();
         this.onRoundResult(this.chosenPlayerId !== this.humanId);
-      }, 1350);
+      }, 2200);
       this.timers.push(t2);
-    }, 4200);
+    }, 6200);
     this.timers.push(t1);
   }
 

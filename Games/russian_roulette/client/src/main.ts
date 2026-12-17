@@ -104,7 +104,11 @@ function main(): void {
   const settingsModal = root.querySelector<HTMLElement>("#settings-modal")!;
   const lobbiesModal = root.querySelector<HTMLElement>("#lobbies-modal")!;
 
-  const renderer = new BarrelCanvasRenderer(barrelCanvas, COOP.getTheme());
+  const renderer = new BarrelCanvasRenderer(barrelCanvas, COOP.getTheme(), (roundNum) => {
+    if (state && state.round_number === roundNum && state.chosen_player_id === playerId) {
+      soundEngine.playChosenMaxOnce(`${state.match_id}:${state.round_number}`);
+    }
+  });
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" || e.key === "Tab") return;
@@ -173,6 +177,7 @@ function main(): void {
       renderTopbar();
     });
     topbar.querySelector("#btn-leave")?.addEventListener("click", () => {
+      soundEngine.stopSuspenseAudio();
       if (hostClient) void hostClient.leaveRoom(roomId, playerId).catch(() => {});
       closeStream?.();
       offlineEngine?.destroy();
@@ -183,6 +188,10 @@ function main(): void {
 
   const renderMain = (): void => {
     if (!state) return;
+    root.classList.toggle("suspense-mode", state.phase === "spinning" || state.phase === "shooting");
+    if (state.phase === "lobby") {
+      soundEngine.stopSuspenseAudio();
+    }
     renderTopbar();
     renderer.updateState(state);
 
@@ -199,11 +208,8 @@ function main(): void {
       }
     }
 
-    // If this player is chosen during shooting/result, set sound to MAX and play once!
-    if (
-      (state.phase === "shooting" || state.phase === "result") &&
-      state.chosen_player_id === playerId
-    ) {
+    // Fallback: if tab was throttled during animation, ensure chosen player's sound still fires once on result
+    if (state.phase === "result" && state.chosen_player_id === playerId) {
       soundEngine.playChosenMaxOnce(`${state.match_id}:${state.round_number}`);
     }
 
@@ -226,7 +232,7 @@ function main(): void {
       statusText = t(lang, "spinningStatus");
     } else if (state.phase === "shooting") {
       statusBanner.classList.add("chosen");
-      statusText = t(lang, "shootingStatus");
+      statusText = t(lang, "cockingStatus");
     } else if (state.phase === "result" && chosenPlayer) {
       statusBanner.classList.add("chosen");
       statusText =

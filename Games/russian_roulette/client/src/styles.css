@@ -375,3 +375,15 @@ canvas#barrel-canvas {
 .hidden {
   display: none !important;
 }
+
+#app.suspense-mode .topbar,
+#app.suspense-mode .sidebar,
+#app.suspense-mode .ready-dock {
+  opacity: 0.42;
+  transition: opacity 0.45s ease;
+}
+
+#app.suspense-mode .sidebar:hover,
+#app.suspense-mode .topbar:hover {
+  opacity: 0.92;
+}

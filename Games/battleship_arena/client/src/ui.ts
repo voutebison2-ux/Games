@@ -478,6 +478,22 @@ export class BattleshipUI {
     return `<div class="ship-overlay-layer">${slots.join("")}</div>`;
   }
 
+  private renderShotOverlay(player: PlayerBoardView | undefined, lastCoord: string): string {
+    if (!player) return `<div class="shot-overlay-layer"></div>`;
+    const markers: string[] = [];
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        const st = player.incoming_grid[r]?.[c] ?? "unknown";
+        if (st === "unknown") continue;
+        const isLast = `${r},${c}` === lastCoord;
+        markers.push(
+          `<div class="shot-marker ${st}${isLast ? " last" : ""}" style="grid-column:${c + 2};grid-row:${r + 2};"></div>`
+        );
+      }
+    }
+    return `<div class="shot-overlay-layer">${markers.join("")}</div>`;
+  }
+
   private renderOwnBoard(): void {
     const container = this.root.querySelector("#own-board-card");
     if (!container) return;
@@ -535,6 +551,7 @@ export class BattleshipUI {
       <div class="grid-stage">
         <div class="grid-wrapper" id="own-grid">${gridHtml}</div>
         ${this.renderShipOverlay(me, ghostSpec)}
+        ${this.renderShotOverlay(me, lastOnOwn)}
       </div>
       <div class="fleet-strip">${this.renderFleetChips(me)}</div>
     `;
@@ -610,6 +627,7 @@ export class BattleshipUI {
       <div class="grid-stage">
         <div class="grid-wrapper" id="enemy-grid">${gridHtml}</div>
         ${this.renderShipOverlay(opp)}
+        ${this.renderShotOverlay(opp, lastOnEnemy)}
       </div>
       <div class="fleet-strip">${this.renderFleetChips(opp)}</div>
     `;

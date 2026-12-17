@@ -13,8 +13,8 @@ from server.roulette_engine import RouletteMatch
 Difficulty = Literal["easy", "medium", "hard"]
 Language = Literal["en", "fr", "de"]
 
-SPIN_DURATION_SECONDS = 4.2
-SHOOT_DURATION_SECONDS = 1.4
+SPIN_DURATION_SECONDS = 6.2
+SHOOT_DURATION_SECONDS = 2.2
 _ROOM_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 BOT_NAMES = (
     "Viper",

@@ -1,0 +1,11 @@
+{
+  "id": "tank_arena",
+  "title": "Tank Arena",
+  "description": "Top-down 2D ricochet tank battle with bouncing shells, destructible brick cover, dash bursts, arena pickups, EN/FR/DE localization, theme sync, CO-OP lobbies, encrypted stats, live chat, and 0.6B AI Commander.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 6,
+  "creator": "CO-OP",
+  "tags": ["tank", "shooter", "arcade", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

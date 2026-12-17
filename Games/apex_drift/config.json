@@ -1,0 +1,11 @@
+{
+  "id": "apex_drift",
+  "title": "Apex Drift",
+  "description": "7 GTA-style 2.5D height-map circuits, live 3D map-preview voting (3 random of 7), procedural material textures, 3-cell nitro heat/burst mechanics, weather & day/night cycles, EN/FR/DE sync, theme sync, encrypted saves, and 0.6B Drift Coach.",
+  "version": "1.2.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 6,
+  "creator": "CO-OP",
+  "tags": ["racing", "drifting", "arcade", "bots", "multiplayer"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

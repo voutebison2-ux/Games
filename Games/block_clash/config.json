@@ -1,0 +1,11 @@
+{
+  "id": "block_clash",
+  "title": "Block Clash",
+  "description": "Competitive falling-block puzzle versus with 7-bag randomizer, SRS wall kicks, hold queue, T-spins, back-to-back combos, garbage attacks against live rival boards, EN/FR/DE localization, theme sync, CO-OP lobbies, encrypted stats, live chat, and 0.6B AI Coach.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 6,
+  "creator": "CO-OP",
+  "tags": ["puzzle", "tetris", "arcade", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "picture_roulette",
+  "title": "Picture Roulette",
+  "description": "Multiplayer barrel-perspective Russian Roulette where the host sets a surprise picture and lock duration (1-10s), locking the loser on the image fullscreen.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 999,
+  "creator": "CO-OP",
+  "tags": ["party", "roulette", "multiplayer", "bots", "picture"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

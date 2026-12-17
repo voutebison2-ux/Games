@@ -1,0 +1,11 @@
+{
+  "id": "word_spy",
+  "title": "Word Spy",
+  "description": "5x5 word-deduction party game with Blue vs Red teams, Operative & Spymaster roles, native EN/FR/DE word banks, theme sync, CO-OP lobbies, encrypted stats, live chat, and 0.6B AI Spymaster.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 8,
+  "creator": "CO-OP",
+  "tags": ["party", "words", "deduction", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

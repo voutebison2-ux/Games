@@ -1,0 +1,11 @@
+{
+  "id": "bomber_arena",
+  "title": "Bomber Arena",
+  "description": "Fast-paced 13x11 destructible-grid bomb arena with chain detonations, power-ups, bomb kicks, sudden-death spiral walls, EN/FR/DE localization, theme sync, CO-OP lobbies, encrypted stats, live chat, and 0.6B AI Tactician.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 4,
+  "creator": "CO-OP",
+  "tags": ["arcade", "bomber", "action", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}
