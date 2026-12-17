@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,7 +25,7 @@ import ai_service
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.07"
+APP_VERSION = "1.0.08"
 GAME_PORT = 54550
 SESSION_TOKEN = secrets.token_hex(24)
 SHUTDOWN_TOKEN = secrets.token_hex(24)
@@ -915,7 +916,6 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             return
         elif self.path == "/api/update":
             import io
-            import urllib.request
             import zipfile
             try:
                 remote_ver = _fetch_remote_version(_get_local_version())
@@ -961,7 +961,6 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             resp = {"ok": True, "highscores": cur}
         elif self.path == "/api/download":
             import io
-            import urllib.request
             import zipfile
             game_id = str(data.get("game", ""))
             folder = str(data.get("folder") or game_id)
