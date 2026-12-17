@@ -16,7 +16,58 @@ from typing import Optional
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.00"
+APP_VERSION = "1.0.03"
+_APP_PROC = [None]
+_MUTEX_HANDLE = [None]
+
+
+class SingleInstanceHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+        super().server_bind()
+
+
+def _acquire_mutex():
+    if sys.platform != "win32":
+        return None, False
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetLastError(0)
+    h = kernel32.CreateMutexW(None, False, "Local\\COOP_PARTY_SINGLE_INSTANCE_MUTEX")
+    err = kernel32.GetLastError()
+    if err == 183:  # ERROR_ALREADY_EXISTS
+        if h:
+            kernel32.CloseHandle(h)
+        return None, True
+    _MUTEX_HANDLE[0] = h
+    return h, False
+
+
+def _close_coop_windows() -> None:
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        def _cb(hwnd, _lparam):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+                if title == "CO-OP" or title.startswith("CO-OP "):
+                    user32.PostMessageW(hwnd, 0x0010, 0, 0)
+            return True
+
+        user32.EnumWindows(_cb, 0)
+    proc = _APP_PROC[0]
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        _APP_PROC[0] = None
 
 
 def _get_local_version() -> str:
@@ -363,7 +414,18 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"ok":true}')
-            threading.Thread(target=lambda: os._exit(0), daemon=True).start()
+
+            def _do_exit():
+                _close_coop_windows()
+                if sys.platform == "win32" and _MUTEX_HANDLE[0]:
+                    try:
+                        ctypes.windll.kernel32.CloseHandle(_MUTEX_HANDLE[0])
+                    except Exception:
+                        pass
+                    _MUTEX_HANDLE[0] = None
+                os._exit(0)
+
+            threading.Thread(target=_do_exit, daemon=True).start()
             return
         elif self.path == "/api/update":
             import io
@@ -568,7 +630,7 @@ def _open_app_window(port: int) -> None:
     if browser:
         profile_dir = str(DATA_DIR / "browser_profile")
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen([
+        _APP_PROC[0] = subprocess.Popen([
             browser,
             f"--app={url}",
             f"--user-data-dir={profile_dir}",
@@ -599,12 +661,9 @@ def _show_splash():
 
 def main() -> None:
     PORT = 54549
-    splash = _show_splash()
-    try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), AppHandler)
-    except OSError:
-        if splash:
-            splash.destroy()
+    import time
+    _mutex, already_exists = _acquire_mutex()
+    if already_exists:
         if sys.platform == "win32":
             res = ctypes.windll.user32.MessageBoxW(
                 0,
@@ -614,15 +673,43 @@ def main() -> None:
             )
             if res != 6:  # IDYES
                 return
+        _close_coop_windows()
         try:
             import urllib.request
             req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/shutdown", data=b"{}", method="POST")
-            urllib.request.urlopen(req, timeout=1)
+            urllib.request.urlopen(req, timeout=1.5)
         except Exception:
             pass
-        import time
+        for _ in range(25):
+            time.sleep(0.1)
+            _mutex, already_exists = _acquire_mutex()
+            if not already_exists:
+                break
+
+    splash = _show_splash()
+    try:
+        server = SingleInstanceHTTPServer(("127.0.0.1", PORT), AppHandler)
+    except OSError:
+        if splash:
+            splash.destroy()
+        if sys.platform == "win32" and not _MUTEX_HANDLE[0]:
+            res = ctypes.windll.user32.MessageBoxW(
+                0,
+                "Another instance of CO-OP is already open.\nDo you want to terminate it and open a new instance?",
+                "CO-OP",
+                0x04 | 0x20 | 0x40000,
+            )
+            if res != 6:
+                return
+        _close_coop_windows()
+        try:
+            import urllib.request
+            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/shutdown", data=b"{}", method="POST")
+            urllib.request.urlopen(req, timeout=1.5)
+        except Exception:
+            pass
         time.sleep(0.4)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), AppHandler)
+        server = SingleInstanceHTTPServer(("127.0.0.1", PORT), AppHandler)
 
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=_hotkey_listener, daemon=True).start()
