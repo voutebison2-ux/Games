@@ -83,7 +83,8 @@ def _build_system_prompt(system_prompt: str, restrictions: Dict[str, Any]) -> st
 
 
 def _apply_post_restrictions(text: str, restrictions: Dict[str, Any]) -> tuple[str, bool]:
-    out = str(text or "").strip()
+    out = re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=re.IGNORECASE).strip()
+    out = re.sub(r"^(\[(?:0\.[56]B|AI)\]\s*|(?:AI|Assistant|Local response|Réponse locale|Lokale Antwort)\s*:\s*)+", "", out, flags=re.IGNORECASE).strip()
     forbidden = [str(w).strip() for w in (restrictions.get("forbidden_words") or []) if str(w).strip()]
     for word in forbidden:
         out = re.sub(re.escape(word), "[blocked]", out, flags=re.IGNORECASE)
@@ -146,13 +147,8 @@ def _run_transformers(spec: Dict[str, str], messages: List[Dict[str, str]], max_
 def _fallback_reply(model_id: str, user_prompt: str, system_prompt: str, restrictions: Dict[str, Any]) -> str:
     lang = str(restrictions.get("language", "en")).strip().lower()
     if restrictions.get("json_only"):
-        return json.dumps({"model": model_id, "language": lang if lang in _LANG_NAMES else "en", "reply": user_prompt[:120]})
-    templates = {
-        "fr": f"[{model_id}] Réponse locale : {user_prompt[:160]}",
-        "de": f"[{model_id}] Lokale Antwort: {user_prompt[:160]}",
-        "en": f"[{model_id}] Local response: {user_prompt[:160]}",
-    }
-    return templates.get(lang, templates["en"])
+        return json.dumps({"reply": user_prompt[:120]})
+    return user_prompt[:200] if user_prompt else {"fr": "Prêt.", "de": "Bereit."}.get(lang, "Ready.")
 
 
 def chat(
@@ -198,6 +194,7 @@ def chat(
     clean_reply, truncated = _apply_post_restrictions(raw_reply, restr)
     return {
         "ok": True,
+        "label": "AI",
         "reply": clean_reply,
         "model": mid,
         "backend": backend,

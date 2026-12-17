@@ -25,7 +25,7 @@ import ai_service
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.08"
+APP_VERSION = "1.0.09"
 GAME_PORT = 54550
 SESSION_TOKEN = secrets.token_hex(24)
 SHUTDOWN_TOKEN = secrets.token_hex(24)

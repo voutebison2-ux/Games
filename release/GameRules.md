@@ -198,13 +198,22 @@ CO-OP provides a built-in local AI chatbot service so games can add smart NPCs, 
 ```json
 {
   "ok": true,
-  "reply": "...",
+  "label": "AI",
+  "reply": "Clean answer text only.",
   "model": "0.6B",
   "backend": "ollama",
   "truncated": false
 }
 ```
 *(Note: If no local Ollama / `llama_cpp` / `transformers` runtime is installed on the host PC, CO-OP's built-in fallback responder still returns a valid language-aware, restriction-filtered response so games never crash.)*
+
+### Chat & AI Display Rules (Mandatory)
+1. **Label strictly as `AI`**: Whenever an AI response is rendered in an in-game chat or dialogue UI, its sender label **must** be simply **`AI`** (never display model names/sizes like `[0.6B]` or `[0.5B]`, backend names like `ollama`/`fallback`, debug metadata, timestamps, or raw JSON wrappers).
+2. **Answer Text Only**: Display **only** `res.reply` (the AI's clean answer text) inside the message bubble/line — strip any extra headers, model tags, or wrapper text.
+3. **Working Chat Guarantee**: Whenever a game includes a chat panel or chat input, it **must** be 100% functional end-to-end:
+   - Submitting via both **Enter** key and **Send** button must work.
+   - The player's own message must appear immediately labeled with `COOP.getPlayerName()`.
+   - Lobby chat messages must relay through `COOP.send(...)` / `COOP.pollMessages()`, and AI chat prompts must call `COOP.ai.chat(...)` and render the returned `AI` answer cleanly (never leave a decorative or non-functional chat box).
 
 ---
 
@@ -358,5 +367,6 @@ window.COOP = (() => {
 - [ ] Player pseudo is locked to `COOP.getPlayerName()` — no separate login or nickname editing.
 - [ ] All saves/progress/stats use `COOP.data.get/set/delete` (never `localStorage` or plaintext files).
 - [ ] All lobby/server operations use `COOP.lobby.*` (no standalone server browser).
-- [ ] AI features (if used) call `COOP.ai.chat(...)` with `"0.5B"` or `"0.6B"` and appropriate `system_prompt`, `prompt_prefix`, and `restrictions`.
+- [ ] AI features (if used) call `COOP.ai.chat(...)` with `"0.5B"` or `"0.6B"`, label every AI message strictly as **`AI`**, and render **only** the clean answer text (`res.reply`) with zero model/backend/debug extras.
+- [ ] If the game includes a chat UI, sending and receiving messages (player chat and/or AI chat) works completely end-to-end.
 - [ ] `Esc` and `Tab` events propagate freely to CO-OP (`stopPropagation` is never called).
