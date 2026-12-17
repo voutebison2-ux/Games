@@ -463,6 +463,9 @@ export class OfflinePokerEngine {
   private botTimer: number | null = null;
   private autoDealTimer: number | null = null;
   private coopPollTimer: number | null = null;
+  private readonly humanTurnLimitSec = 30;
+  private turnDeadline: number | null = null;
+  private turnTickTimer: number | null = null;
   private seenBusIds = new Set<string>();
   private stopped = false;
   private language: Language = "en";
@@ -511,9 +514,18 @@ export class OfflinePokerEngine {
 
   destroy(): void {
     this.stopped = true;
+    this.clearTurnTimer();
     if (this.botTimer !== null) window.clearTimeout(this.botTimer);
     if (this.autoDealTimer !== null) window.clearTimeout(this.autoDealTimer);
     if (this.coopPollTimer !== null) window.clearInterval(this.coopPollTimer);
+  }
+
+  private clearTurnTimer(): void {
+    this.turnDeadline = null;
+    if (this.turnTickTimer !== null) {
+      window.clearInterval(this.turnTickTimer);
+      this.turnTickTimer = null;
+    }
   }
 
   getPlayerId(): string {
@@ -564,6 +576,7 @@ export class OfflinePokerEngine {
   applyHumanAction(action: ActionType, amount?: number): string | null {
     const res = this.applyAction(this.humanId, action, amount);
     if (res) return res;
+    this.clearTurnTimer();
     this.emitState();
     this.scheduleNext();
     return null;
@@ -767,6 +780,7 @@ export class OfflinePokerEngine {
   }
 
   private startHand(): void {
+    this.clearTurnTimer();
     if (this.autoDealTimer !== null) {
       window.clearTimeout(this.autoDealTimer);
       this.autoDealTimer = null;
@@ -1044,6 +1058,7 @@ export class OfflinePokerEngine {
   }
 
   private resolveShowdown(): void {
+    this.clearTurnTimer();
     this.phase = "showdown";
     this.showdownReveal = true;
     this.currentTurnSeat = null;
@@ -1113,6 +1128,7 @@ export class OfflinePokerEngine {
 
   private scheduleNext(): void {
     if (this.stopped) return;
+    this.clearTurnTimer();
     if (this.phase === "showdown") {
       if (this.canStartHand() && this.autoDealTimer === null) {
         this.autoDealTimer = window.setTimeout(() => {
@@ -1125,12 +1141,38 @@ export class OfflinePokerEngine {
 
     if (this.currentTurnSeat === null) return;
     const seat = this.seats[this.currentTurnSeat];
-    if (!seat || !seat.isBot) return;
+    if (!seat) return;
+
+    if (!seat.isBot) {
+      const expectedSeq = this.turnSeq;
+      this.turnDeadline = Date.now() + this.humanTurnLimitSec * 1000;
+      this.emitState();
+      this.turnTickTimer = window.setInterval(() => {
+        if (this.stopped || this.turnSeq !== expectedSeq || this.turnDeadline === null) {
+          this.clearTurnTimer();
+          return;
+        }
+        if (Date.now() >= this.turnDeadline) {
+          this.clearTurnTimer();
+          const legal = this.getLegalActions(seat.playerId);
+          if (legal) {
+            const autoAct: ActionType = legal.can_check ? "check" : "fold";
+            this.applyAction(seat.playerId, autoAct);
+            this.pushSystem(`${seat.name} timed out (${autoAct}).`);
+            this.emitState();
+            this.scheduleNext();
+          }
+          return;
+        }
+        this.emitState();
+      }, 1000);
+      return;
+    }
 
     const seq = this.turnSeq;
     this.thinkingBotId = seat.playerId;
     this.emitState();
-    const delayMs = 650 + Math.floor(Math.random() * 550);
+    const delayMs = 1400 + Math.floor(Math.random() * 1400);
     this.botTimer = window.setTimeout(() => {
       if (this.stopped || this.turnSeq !== seq) return;
       void this.executeBotTurn(seat, seq);
@@ -1445,7 +1487,10 @@ export class OfflinePokerEngine {
       community_cards: this.community.map(cardCode),
       current_turn_seat: this.currentTurnSeat,
       current_turn_player_id: turnSeat?.playerId ?? null,
-      turn_seconds_left: null,
+      turn_seconds_left:
+        this.turnDeadline !== null && this.currentTurnSeat !== null
+          ? Math.max(0, Math.ceil((this.turnDeadline - Date.now()) / 1000))
+          : null,
       seats: seatsOut,
       legal_actions: this.getLegalActions(this.humanId),
       viewer_hand_label: handInfo.label,

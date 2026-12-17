@@ -24,9 +24,9 @@ from server.poker_engine import (
     estimate_hand_strength,
 )
 
-HUMAN_TURN_TIMEOUT_SECONDS = 45.0
+HUMAN_TURN_TIMEOUT_SECONDS = 30.0
 SHOWDOWN_AUTO_DEAL_SECONDS = 4.5
-BOT_ACTION_DELAY_SECONDS = 0.45
+BOT_ACTION_DELAY_SECONDS = 1.6
 BOT_CHAT_COOLDOWN_SECONDS = 9.0
 
 _ROOM_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -525,7 +525,7 @@ class PokerRoom:
                 self._start_hand_locked()
 
     def _run_bot_turn(self, bot_id: str, expected_key: tuple[int, int]) -> None:
-        time.sleep(BOT_ACTION_DELAY_SECONDS)
+        time.sleep(random.uniform(1.3, 2.3))
 
         with self._lock:
             if self._closed:
@@ -706,13 +706,16 @@ class PokerRoom:
             if (
                 self._closed
                 or self._turn_deadline is None
-                or time.time() < self._turn_deadline
                 or self.table.current_turn_seat is None
             ):
                 return
             seat = self.table.seats[self.table.current_turn_seat]
             if seat is None or seat.is_bot:
                 self._turn_deadline = None
+                return
+            if time.time() < self._turn_deadline:
+                if self._subscribers:
+                    self._broadcast_state_locked()
                 return
             legal = self.table.get_legal_actions(seat.player_id)
             if legal is None:
@@ -780,7 +783,7 @@ class RoomManager:
             return len(self._rooms)
 
     def _watchdog_loop(self) -> None:
-        while not self._stop_event.wait(2.0):
+        while not self._stop_event.wait(1.0):
             with self._lock:
                 rooms = list(self._rooms.values())
             for room in rooms:

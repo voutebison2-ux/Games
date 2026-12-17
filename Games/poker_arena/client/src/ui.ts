@@ -44,10 +44,18 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function renderCardHtml(code: string, small = false, winning = false): string {
+function renderCardHtml(
+  code: string,
+  small = false,
+  winning = false,
+  animClass = "",
+  delayMs = 0
+): string {
   const smCls = small ? " sm" : "";
+  const animCls = animClass ? ` ${animClass}` : "";
+  const delayAttr = animClass && delayMs > 0 ? ` style="animation-delay:${delayMs}ms"` : "";
   if (code === "??") {
-    return `<div class="card back${smCls}" aria-label="Face down card"></div>`;
+    return `<div class="card back${smCls}${animCls}"${delayAttr} aria-label="Face down card"></div>`;
   }
   const rankRaw = code.slice(0, -1);
   const rank = rankRaw === "T" ? "10" : rankRaw;
@@ -56,7 +64,7 @@ function renderCardHtml(code: string, small = false, winning = false): string {
   const colorCls = suitChar === "h" || suitChar === "d" ? "red" : "black";
   const winCls = winning ? " winning" : "";
   return `
-    <div class="card ${colorCls}${smCls}${winCls}">
+    <div class="card ${colorCls}${smCls}${winCls}${animCls}"${delayAttr}>
       <div class="card-corner">
         <span>${escapeHtml(rank)}</span>
         <span>${suitSymbol}</span>
@@ -93,6 +101,12 @@ export class PokerUI {
   private lastHandKey = "";
   private lastPhase = "";
   private lastChatCount = 0;
+  private prevRenderedHandKey = "";
+  private prevCommunityCount = 0;
+  private prevCardSnapshot = new Map<string, string>();
+  private prevSeatActions = new Map<string, string>();
+  private prevPot = 0;
+  private lastDockKey = "";
 
   private tableArenaEl!: HTMLElement;
   private dockEl!: HTMLElement;
@@ -662,6 +676,11 @@ export class PokerUI {
 
   private renderTable(state: TableState, viewerId: string): void {
     const L = this.language;
+    const handKey = `${state.table_id}:${state.hand_number}`;
+    const isNewHand = handKey !== this.prevRenderedHandKey && state.hand_number > 0;
+    const prevCommCount = isNewHand ? 0 : this.prevCommunityCount;
+    const potGrew = state.pot > this.prevPot && state.pot > 0;
+
     const winningCards = new Set<string>();
     const winnerIds = new Set<string>();
     for (const w of state.winners) {
@@ -673,7 +692,10 @@ export class PokerUI {
     for (let i = 0; i < 5; i += 1) {
       const card = state.community_cards[i];
       if (card) {
-        communityHtml.push(renderCardHtml(card, false, winningCards.has(card)));
+        const isFresh = i >= prevCommCount;
+        const animCls = isFresh ? "anim-flop" : "";
+        const delay = isFresh ? (i - prevCommCount) * 120 : 0;
+        communityHtml.push(renderCardHtml(card, false, winningCards.has(card), animCls, delay));
       } else {
         communityHtml.push('<div class="card-slot-empty"></div>');
       }
@@ -700,6 +722,8 @@ export class PokerUI {
 
     const viewerSeat = state.seats.find((s) => s.player_id === viewerId);
     const baseSeatIdx = viewerSeat ? viewerSeat.seat_index : 0;
+    const nextCardSnapshot = new Map<string, string>();
+    const nextSeatActions = new Map<string, string>();
 
     const seatsHtml = state.seats
       .map((seat: SeatView) => {
@@ -711,7 +735,21 @@ export class PokerUI {
 
         const displayName = !seat.is_bot && seat.player_id === viewerId ? this.playerName : seat.name;
         const cardsHtml = seat.hole_cards
-          .map((c) => renderCardHtml(c, true, state.phase === "showdown" && winningCards.has(c)))
+          .map((c, idx) => {
+            const snapKey = `${seat.player_id}:${idx}`;
+            const prevCode = isNewHand ? undefined : this.prevCardSnapshot.get(snapKey);
+            nextCardSnapshot.set(snapKey, c);
+            let animCls = "";
+            let delay = 0;
+            if (prevCode === undefined) {
+              animCls = "anim-deal";
+              delay = relPos * 65 + idx * 85;
+            } else if (prevCode === "??" && c !== "??") {
+              animCls = "anim-flip";
+              delay = idx * 90;
+            }
+            return renderCardHtml(c, true, state.phase === "showdown" && winningCards.has(c), animCls, delay);
+          })
           .join("");
 
         const pucks: string[] = [];
@@ -719,12 +757,17 @@ export class PokerUI {
         if (seat.is_sb) pucks.push('<span class="puck sb">SB</span>');
         if (seat.is_bb) pucks.push('<span class="puck bb">BB</span>');
 
+        const rawAction = seat.showdown_hand_name || seat.last_action || "";
+        const prevAction = isNewHand ? "" : (this.prevSeatActions.get(seat.player_id) ?? "");
+        nextSeatActions.set(seat.player_id, rawAction);
+        const popCls = rawAction && rawAction !== prevAction ? " anim-pop" : "";
+
         const statusBadge = seat.is_thinking
           ? `<span class="thinking-tag">${escapeHtml(t(L, "thinkingBot"))}</span>`
           : seat.showdown_hand_name
-          ? `<span class="seat-action-pill">${escapeHtml(seat.showdown_hand_name)}</span>`
+          ? `<span class="seat-action-pill${popCls}">${escapeHtml(seat.showdown_hand_name)}</span>`
           : seat.last_action
-          ? `<span class="seat-action-pill">${escapeHtml(seat.last_action)}</span>`
+          ? `<span class="seat-action-pill${popCls}">${escapeHtml(seat.last_action)}</span>`
           : "";
 
         const betChip = seat.street_bet > 0 ? `<span class="seat-bet-chip">$${seat.street_bet}</span>` : "";
@@ -733,6 +776,14 @@ export class PokerUI {
               !this.latestOffline || this.coopAiActive ? t(L, "botTag") : t(L, "botTagOffline")
             )}</span>`
           : "";
+
+        let timerHtml = "";
+        if (seat.is_turn && state.turn_seconds_left !== null) {
+          const secs = Math.max(0, state.turn_seconds_left);
+          const pct = Math.min(100, Math.round((secs / 30) * 100));
+          const tone = secs <= 5 ? " urgent" : secs <= 10 ? " warn" : "";
+          timerHtml = `<div class="seat-timer-track"><div class="seat-timer-fill${tone}" style="width:${pct}%"></div></div>`;
+        }
 
         return `
           <div class="${classes.join(" ")}">
@@ -748,17 +799,24 @@ export class PokerUI {
               <div class="puck-row">${pucks.join("")}${betChip}</div>
               ${statusBadge}
             </div>
+            ${timerHtml}
           </div>
         `;
       })
       .join("");
+
+    this.prevRenderedHandKey = handKey;
+    this.prevCommunityCount = state.community_cards.length;
+    this.prevCardSnapshot = nextCardSnapshot;
+    this.prevSeatActions = nextSeatActions;
+    this.prevPot = state.pot;
 
     this.tableArenaEl.innerHTML = `
       <div class="felt-rail">
         <div class="felt-surface">
           <div class="phase-label">${escapeHtml(translatePhase(L, state.phase))}</div>
           <div class="pot-banner">
-            <span class="pot-chip-pill">${escapeHtml(t(L, "potLabel", { pot: state.pot }))}</span>
+            <span class="pot-chip-pill${potGrew ? " anim-pulse" : ""}">${escapeHtml(t(L, "potLabel", { pot: state.pot }))}</span>
             ${sidePotPills}
           </div>
           <div class="community-row">${communityHtml.join("")}</div>
@@ -791,6 +849,23 @@ export class PokerUI {
     );
     const showDealBtn =
       (state.phase === "waiting" || state.phase === "showdown") && state.can_start_hand;
+
+    const dockKey = `${state.table_id}:${state.hand_number}:${state.turn_seq}:${this.language}:${Boolean(legal)}:${canRebuy}:${showDealBtn}:${state.current_turn_player_id ?? ""}`;
+    if (dockKey === this.lastDockKey && legal && state.turn_seconds_left !== null) {
+      const fillEl = this.dockEl.querySelector("#dock-timer-fill") as HTMLElement | null;
+      const textEl = this.dockEl.querySelector("#dock-timer-text") as HTMLElement | null;
+      if (fillEl && textEl) {
+        const secs = Math.max(0, state.turn_seconds_left);
+        const pct = Math.min(100, Math.round((secs / 30) * 100));
+        const tone = secs <= 5 ? " urgent" : secs <= 10 ? " warn" : "";
+        fillEl.style.width = `${pct}%`;
+        fillEl.className = `seat-timer-fill${tone}`;
+        textEl.textContent = `⏱ ${secs}s`;
+        textEl.className = `dock-timer-text${tone}`;
+        return;
+      }
+    }
+    this.lastDockKey = dockKey;
 
     if (!legal) {
       this.dockEl.innerHTML = `
@@ -826,10 +901,24 @@ export class PokerUI {
         ? t(L, "allInBtn", { amount: this.raiseValue })
         : t(L, "raiseToBtn", { amount: this.raiseValue });
 
+    let dockTimerHtml = "";
+    if (legal && state.turn_seconds_left !== null) {
+      const secs = Math.max(0, state.turn_seconds_left);
+      const pct = Math.min(100, Math.round((secs / 30) * 100));
+      const tone = secs <= 5 ? " urgent" : secs <= 10 ? " warn" : "";
+      dockTimerHtml = `
+        <div class="dock-timer-wrap">
+          <div class="dock-timer-bar"><div id="dock-timer-fill" class="seat-timer-fill${tone}" style="width:${pct}%"></div></div>
+          <span id="dock-timer-text" class="dock-timer-text${tone}">⏱ ${secs}s</span>
+        </div>
+      `;
+    }
+
     this.dockEl.innerHTML = `
       <div class="hand-status-box">
         <div class="hand-rank-label">${escapeHtml(handTitle)}</div>
         <div class="hand-sub-label">${escapeHtml(subText)}</div>
+        ${dockTimerHtml}
       </div>
       <div class="controls-row">
         <button id="btn-fold" type="button" class="btn-act btn-fold" ${legal.can_fold ? "" : "disabled"}>${escapeHtml(t(L, "foldBtn"))}</button>
