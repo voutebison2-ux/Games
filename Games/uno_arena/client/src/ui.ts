@@ -54,12 +54,22 @@ function cardGlyph(card: UnoCardView): string {
 
 function renderUnoCardHtml(
   card: UnoCardView,
-  opts: { large?: boolean; playable?: boolean; disabled?: boolean; hotkey?: number } = {}
+  opts: {
+    large?: boolean;
+    playable?: boolean;
+    disabled?: boolean;
+    hotkey?: number;
+    hiddenInflight?: boolean;
+    dealIdx?: number;
+  } = {}
 ): string {
   const glyph = cardGlyph(card);
   const colorCls = card.color;
   const sizeCls = opts.large ? " lg" : "";
   const playCls = opts.playable ? " playable" : opts.disabled ? " unplayable" : "";
+  const hiddenCls = opts.hiddenInflight ? " card-hidden-inflight" : "";
+  const dealCls = opts.dealIdx !== undefined ? " card-deal-in" : "";
+  const dealStyle = opts.dealIdx !== undefined ? ` style="--deal-idx:${opts.dealIdx}"` : "";
   const wildCenter =
     card.color === "wild"
       ? `<div class="uno-wild-oval">${card.value === "wild4" ? '<span class="wild4-text">+4</span>' : ""}</div>`
@@ -73,10 +83,11 @@ function renderUnoCardHtml(
   return `
     <button
       type="button"
-      class="uno-card ${colorCls}${sizeCls}${playCls}"
+      class="uno-card ${colorCls}${sizeCls}${playCls}${hiddenCls}${dealCls}"
       data-card-id="${escapeHtml(card.id)}"
       data-card-color="${escapeHtml(card.color)}"
       data-card-value="${escapeHtml(card.value)}"
+      ${dealStyle}
       ${opts.disabled ? "disabled" : ""}
     >
       ${hotkeyBadge}
@@ -85,6 +96,15 @@ function renderUnoCardHtml(
       <span class="uno-corner br">${escapeHtml(cornerLabel)}</span>
     </button>
   `;
+}
+
+interface LayoutRects {
+  drawPile: DOMRect | null;
+  discardSlot: DOMRect | null;
+  handRow: DOMRect | null;
+  tableCenter: DOMRect | null;
+  seats: Map<string, DOMRect>;
+  handCards: Map<string, DOMRect>;
 }
 
 function renderAvatarHtml(name: string, avatar: string): string {
@@ -144,6 +164,12 @@ export class UnoUI {
   private tabLogBtnEl!: HTMLButtonElement;
   private chatInputEl!: HTMLInputElement;
   private chatSendBtnEl!: HTMLButtonElement;
+  private fxLayerEl!: HTMLElement;
+
+  private flyingDiscardCardId: string | null = null;
+  private prevTopDiscard: UnoCardView | null = null;
+  private flyingHandCardIds = new Set<string>();
+  private dealingHandRoundKey = "";
 
   private latestState: TableState | null = null;
   private latestChat: ChatMessage[] = [];
@@ -255,9 +281,12 @@ export class UnoUI {
           <button id="btn-close-lobbies" type="button" class="btn-top">Close</button>
         </div>
       </div>
+
+      <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
     `;
 
     this.tableArenaEl = this.root.querySelector("#table-arena") as HTMLElement;
+    this.fxLayerEl = this.root.querySelector("#fx-layer") as HTMLElement;
     this.dockEl = this.root.querySelector("#action-dock") as HTMLElement;
     this.feedEl = this.root.querySelector("#chat-feed") as HTMLElement;
     this.typingBarEl = this.root.querySelector("#typing-bar") as HTMLElement;
@@ -686,16 +715,51 @@ export class UnoUI {
     viewerId: string,
     typingBot: string | null = this.latestTypingBot
   ): void {
+    const prevState = this.latestState;
+    const preRects = this.captureLayoutRects();
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
     const roundKey = `${state.table_id}:${state.round_number}`;
-    if (roundKey !== this.lastRoundKey && state.round_number > 0) {
+    const isNewRound = roundKey !== this.lastRoundKey && state.round_number > 0;
+    if (isNewRound) {
       this.lastRoundKey = roundKey;
       this.pendingWildCardId = null;
+      this.flyingDiscardCardId = null;
+      this.prevTopDiscard = null;
+      this.flyingHandCardIds.clear();
+      if (!reduceMotion && prevState) {
+        this.dealingHandRoundKey = roundKey;
+      }
       this.sound.play("card");
     } else if (state.phase !== this.lastPhase && state.phase === "round_over") {
       this.pendingWildCardId = null;
       this.sound.play("win");
     } else if (state.turn_seq !== this.lastTurnSeq && state.phase === "playing") {
       this.pendingWildCardId = null;
+    }
+
+    if (
+      !reduceMotion &&
+      !isNewRound &&
+      prevState &&
+      prevState.table_id === state.table_id &&
+      prevState.round_number === state.round_number
+    ) {
+      if (state.top_discard && prevState.top_discard?.id !== state.top_discard.id) {
+        this.prevTopDiscard = prevState.top_discard;
+        this.flyingDiscardCardId = state.top_discard.id;
+      }
+      const prevViewer = prevState.seats.find((s) => s.player_id === viewerId);
+      const nextViewer = state.seats.find((s) => s.player_id === viewerId);
+      if (prevViewer && nextViewer && nextViewer.card_count > prevViewer.card_count) {
+        const prevIds = new Set(prevViewer.hand.map((c) => c.id));
+        const added = nextViewer.hand.filter((c) => !prevIds.has(c.id)).slice(0, 4);
+        for (const c of added) {
+          this.flyingHandCardIds.add(c.id);
+        }
+      }
     }
 
     this.lastPhase = state.phase;
@@ -717,7 +781,16 @@ export class UnoUI {
 
     this.renderTable(state, viewerId);
     this.renderDock(state, viewerId);
+    this.dealingHandRoundKey = "";
     this.renderFeed();
+
+    if (!reduceMotion && prevState && prevState.table_id === state.table_id) {
+      this.runTransitionAnimations(prevState, state, viewerId, preRects, isNewRound);
+    } else {
+      this.flyingDiscardCardId = null;
+      this.prevTopDiscard = null;
+      this.flyingHandCardIds.clear();
+    }
   }
 
   private renderTable(state: TableState, viewerId: string): void {
@@ -773,7 +846,7 @@ export class UnoUI {
           : "";
 
         return `
-          <div class="${classes.join(" ")}">
+          <div class="${classes.join(" ")}" data-seat-id="${escapeHtml(seat.player_id)}">
             <div class="seat-head">
               ${renderAvatarHtml(seat.name, seat.avatar)}
               <div class="seat-meta">
@@ -794,9 +867,20 @@ export class UnoUI {
       })
       .join("");
 
-    const topDiscardHtml = state.top_discard
-      ? renderUnoCardHtml(state.top_discard, { large: true })
-      : '<div class="card-slot-empty"></div>';
+    let topDiscardHtml = '<div class="card-slot-empty"></div>';
+    if (state.top_discard) {
+      if (
+        this.flyingDiscardCardId === state.top_discard.id &&
+        this.prevTopDiscard
+      ) {
+        topDiscardHtml = `
+          <div class="discard-underlay">${renderUnoCardHtml(this.prevTopDiscard, { large: true })}</div>
+          <div class="discard-top">${renderUnoCardHtml(state.top_discard, { large: true, hiddenInflight: true })}</div>
+        `;
+      } else {
+        topDiscardHtml = `<div class="discard-top">${renderUnoCardHtml(state.top_discard, { large: true })}</div>`;
+      }
+    }
 
     const dirSymbol = state.direction === 1 ? "↻" : "↺";
     const dirLabel =
@@ -806,7 +890,7 @@ export class UnoUI {
     const canDraw = Boolean(legal?.can_draw);
     const drawPileHtml = `
       <button type="button" id="btn-draw-pile" class="draw-pile-btn ${canDraw ? "can-draw" : ""}" ${canDraw ? "" : "disabled"}>
-        <div class="uno-card back lg">
+        <div id="draw-pile-card" class="uno-card back lg">
           <div class="uno-back-oval">UNO</div>
         </div>
         <span class="draw-pile-count">${escapeHtml(t(this.lang, "cardsLeft", { count: state.draw_pile_count }))}</span>
@@ -836,7 +920,7 @@ export class UnoUI {
           <div class="phase-label">${escapeHtml(translatePhase(this.lang, state.phase))}</div>
           <div class="uno-center-piles">
             ${drawPileHtml}
-            <div class="discard-wrap">${topDiscardHtml}</div>
+            <div id="discard-pile-slot" class="discard-wrap">${topDiscardHtml}</div>
           </div>
           <div class="uno-status-pills">
             <span class="active-color-pill ${escapeHtml(state.active_color)}">
@@ -911,17 +995,21 @@ export class UnoUI {
       });
     }
 
+    const roundKey = `${state.table_id}:${state.round_number}`;
+    const isDealingHand = this.dealingHandRoundKey === roundKey;
     const playableSet = new Set(legal?.playable_card_ids ?? []);
     let hotkeyCounter = 0;
     const handHtml = me
       ? me.hand
-          .map((card) => {
+          .map((card, idx) => {
             const canPlay = isMyTurn && playableSet.has(card.id);
             const hotkey = canPlay ? ++hotkeyCounter : undefined;
             return renderUnoCardHtml(card, {
               playable: canPlay,
               disabled: !canPlay,
               hotkey,
+              hiddenInflight: this.flyingHandCardIds.has(card.id),
+              dealIdx: isDealingHand ? Math.min(idx, 10) : undefined,
             });
           })
           .join("")
@@ -1022,6 +1110,386 @@ export class UnoUI {
         if (card) this.triggerCardPlay(card);
       });
     });
+  }
+
+  private captureLayoutRects(): LayoutRects {
+    const seats = new Map<string, DOMRect>();
+    this.tableArenaEl.querySelectorAll<HTMLElement>("[data-seat-id]").forEach((el) => {
+      const id = el.dataset.seatId;
+      if (id) seats.set(id, el.getBoundingClientRect());
+    });
+
+    const handCards = new Map<string, DOMRect>();
+    this.dockEl.querySelectorAll<HTMLElement>(".player-hand-row [data-card-id]").forEach((el) => {
+      const id = el.dataset.cardId;
+      if (id) handCards.set(id, el.getBoundingClientRect());
+    });
+
+    const drawEl = this.tableArenaEl.querySelector<HTMLElement>("#draw-pile-card");
+    const discardEl = this.tableArenaEl.querySelector<HTMLElement>("#discard-pile-slot");
+    const handRowEl = this.dockEl.querySelector<HTMLElement>(".player-hand-row");
+    const feltEl = this.tableArenaEl.querySelector<HTMLElement>(".felt-surface");
+
+    return {
+      drawPile: drawEl ? drawEl.getBoundingClientRect() : null,
+      discardSlot: discardEl ? discardEl.getBoundingClientRect() : null,
+      handRow: handRowEl ? handRowEl.getBoundingClientRect() : null,
+      tableCenter: feltEl ? feltEl.getBoundingClientRect() : null,
+      seats,
+      handCards,
+    };
+  }
+
+  private rectCenter(rect: DOMRect): { x: number; y: number } {
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  }
+
+  private spawnCardFlight(opts: {
+    card: UnoCardView | "back";
+    from: DOMRect;
+    to: DOMRect;
+    duration?: number;
+    delay?: number;
+    startScale?: number;
+    endScale?: number;
+    startRotate?: number;
+    endRotate?: number;
+    large?: boolean;
+    onArrive?: () => void;
+  }): void {
+    const wrap = document.createElement("div");
+    wrap.className = "fx-card";
+    if (opts.card === "back") {
+      wrap.innerHTML = `<div class="uno-card back${opts.large ? " lg" : ""}"><div class="uno-back-oval">UNO</div></div>`;
+    } else {
+      wrap.innerHTML = renderUnoCardHtml(opts.card, { large: opts.large ?? true });
+    }
+    const cardEl = wrap.firstElementChild as HTMLElement | null;
+    if (!cardEl) {
+      opts.onArrive?.();
+      return;
+    }
+
+    this.fxLayerEl.appendChild(wrap);
+    const w = cardEl.offsetWidth || (opts.large ? 78 : 62);
+    const h = cardEl.offsetHeight || (opts.large ? 114 : 92);
+
+    const startCenter = this.rectCenter(opts.from);
+    const endCenter = this.rectCenter(opts.to);
+    const sx = startCenter.x - w / 2;
+    const sy = startCenter.y - h / 2;
+    const ex = endCenter.x - w / 2;
+    const ey = endCenter.y - h / 2;
+    const mx = (sx + ex) / 2;
+    const my = Math.min(sy, ey) - 24;
+
+    wrap.style.left = "0px";
+    wrap.style.top = "0px";
+
+    const sScale = opts.startScale ?? 0.85;
+    const eScale = opts.endScale ?? 1;
+    const sRot = opts.startRotate ?? -10;
+    const eRot = opts.endRotate ?? 0;
+
+    const anim = wrap.animate(
+      [
+        {
+          transform: `translate3d(${sx}px, ${sy}px, 0) scale(${sScale}) rotate(${sRot}deg)`,
+          opacity: 0.92,
+        },
+        {
+          transform: `translate3d(${mx}px, ${my}px, 0) scale(${Math.max(sScale, eScale) * 1.07}) rotate(${sRot * 0.25}deg)`,
+          opacity: 1,
+          offset: 0.55,
+        },
+        {
+          transform: `translate3d(${ex}px, ${ey}px, 0) scale(${eScale}) rotate(${eRot}deg)`,
+          opacity: 1,
+        },
+      ],
+      {
+        duration: opts.duration ?? 360,
+        delay: opts.delay ?? 0,
+        easing: "cubic-bezier(0.2, 0.85, 0.25, 1)",
+        fill: "both",
+      }
+    );
+
+    const finish = (): void => {
+      wrap.remove();
+      opts.onArrive?.();
+    };
+    anim.onfinish = finish;
+    anim.oncancel = finish;
+  }
+
+  private spawnBurst(
+    text: string,
+    anchor: DOMRect | null,
+    variant: "gold" | "red" | "blue" | "green" | "yellow" | "neutral" = "gold",
+    delay = 0
+  ): void {
+    if (!anchor) return;
+    const c = this.rectCenter(anchor);
+    const badge = document.createElement("div");
+    badge.className = `fx-burst ${variant}`;
+    badge.textContent = text;
+    badge.style.left = `${c.x}px`;
+    badge.style.top = `${c.y}px`;
+    if (delay > 0) {
+      badge.style.animationDelay = `${delay}ms`;
+    }
+    this.fxLayerEl.appendChild(badge);
+    window.setTimeout(() => badge.remove(), 920 + delay);
+  }
+
+  private pulseElement(el: Element | null, cls: string, durationMs = 550): void {
+    if (!el) return;
+    el.classList.remove(cls);
+    void (el as HTMLElement).offsetWidth;
+    el.classList.add(cls);
+    window.setTimeout(() => el.classList.remove(cls), durationMs);
+  }
+
+  private runTransitionAnimations(
+    prevState: TableState,
+    state: TableState,
+    viewerId: string,
+    preRects: LayoutRects,
+    isNewRound: boolean
+  ): void {
+    const postRects = this.captureLayoutRects();
+    const drawRect = postRects.drawPile ?? preRects.drawPile;
+    const discardRect = postRects.discardSlot ?? preRects.discardSlot;
+
+    if (isNewRound) {
+      if (drawRect) {
+        this.pulseElement(this.tableArenaEl.querySelector("#draw-pile-card"), "pile-bump", 450);
+        let idx = 0;
+        for (const seat of state.seats) {
+          if (seat.player_id === viewerId) continue;
+          const seatRect = postRects.seats.get(seat.player_id);
+          if (!seatRect) continue;
+          for (let n = 0; n < 2; n += 1) {
+            this.spawnCardFlight({
+              card: "back",
+              from: drawRect,
+              to: seatRect,
+              duration: 320,
+              delay: idx * 55,
+              startScale: 0.72,
+              endScale: 0.45,
+              startRotate: -6,
+              endRotate: n === 0 ? -8 : 8,
+            });
+            idx += 1;
+          }
+        }
+      }
+      this.pulseElement(this.tableArenaEl.querySelector("#discard-pile-slot"), "discard-flip-in", 480);
+      return;
+    }
+
+    if (prevState.round_number !== state.round_number) {
+      return;
+    }
+
+    // 1. Card played onto discard pile
+    const playedCard =
+      state.top_discard && prevState.top_discard?.id !== state.top_discard.id
+        ? state.top_discard
+        : null;
+
+    if (playedCard && discardRect) {
+      let actorId = prevState.current_turn_player_id;
+      if (!actorId) {
+        const decreased = state.seats.find((s) => {
+          const ps = prevState.seats.find((p) => p.player_id === s.player_id);
+          return ps && s.card_count < ps.card_count;
+        });
+        actorId = decreased?.player_id ?? null;
+      }
+
+      const startRect =
+        actorId === viewerId
+          ? preRects.handCards.get(playedCard.id) ?? preRects.handRow ?? postRects.handRow
+          : (actorId ? preRects.seats.get(actorId) ?? postRects.seats.get(actorId) : null) ??
+            postRects.tableCenter;
+
+      if (actorId && actorId !== viewerId) {
+        if (playedCard.color === "wild") this.sound.play("wild");
+        else if (playedCard.value === "skip" || playedCard.value === "reverse" || playedCard.value === "draw2") {
+          this.sound.play("action");
+        } else {
+          this.sound.play("card");
+        }
+      }
+
+      if (startRect) {
+        const landedId = playedCard.id;
+        this.spawnCardFlight({
+          card: playedCard,
+          from: startRect,
+          to: discardRect,
+          duration: 380,
+          startScale: actorId === viewerId ? 0.84 : 0.62,
+          endScale: 1,
+          startRotate: actorId === viewerId ? -8 : -16,
+          endRotate: ((state.turn_seq % 5) - 2) * 2.5,
+          large: true,
+          onArrive: () => {
+            if (this.flyingDiscardCardId === landedId) {
+              this.flyingDiscardCardId = null;
+              this.prevTopDiscard = null;
+            }
+            const slot = this.tableArenaEl.querySelector("#discard-pile-slot");
+            if (slot && slot.isConnected) {
+              slot.querySelector(".discard-underlay")?.remove();
+              const topWrap = slot.querySelector(".discard-top");
+              const topCardEl = topWrap?.querySelector(".uno-card");
+              topCardEl?.classList.remove("card-hidden-inflight");
+              this.pulseElement(topWrap, "discard-land", 320);
+            }
+          },
+        });
+      } else {
+        this.flyingDiscardCardId = null;
+        this.prevTopDiscard = null;
+      }
+
+      // Action bursts for Skip / Reverse / Draw2 / Wild / Wild4
+      if (playedCard.value === "skip") {
+        const skipped = state.seats.find((s) => {
+          const ps = prevState.seats.find((p) => p.player_id === s.player_id);
+          return s.last_action === "Skipped" && ps?.last_action !== "Skipped";
+        });
+        const targetRect = skipped
+          ? postRects.seats.get(skipped.player_id) ?? postRects.handRow
+          : postRects.tableCenter;
+        this.spawnBurst(`⊘ ${t(this.lang, "valSkip").toUpperCase()}`, targetRect, "gold", 160);
+      } else if (playedCard.value === "reverse") {
+        this.pulseElement(this.tableArenaEl.querySelector(".direction-pill"), "dir-spin", 520);
+        this.spawnBurst(`⇄ ${t(this.lang, "valReverse").toUpperCase()}`, postRects.tableCenter, "blue", 140);
+      } else if (playedCard.value === "draw2") {
+        const victim = state.seats.find((s) => {
+          const ps = prevState.seats.find((p) => p.player_id === s.player_id);
+          return ps && s.card_count - ps.card_count >= 2;
+        });
+        const targetRect = victim
+          ? postRects.seats.get(victim.player_id) ?? postRects.handRow
+          : postRects.tableCenter;
+        this.spawnBurst("+2", targetRect, "red", 180);
+      } else if (playedCard.color === "wild") {
+        this.pulseElement(this.tableArenaEl.querySelector(".felt-rail"), "color-burst", 650);
+        const colorName = translateColor(this.lang, state.active_color).toUpperCase();
+        this.spawnBurst(colorName, postRects.tableCenter, state.active_color, 180);
+        if (playedCard.value === "wild4") {
+          const victim = state.seats.find((s) => {
+            const ps = prevState.seats.find((p) => p.player_id === s.player_id);
+            return ps && s.card_count - ps.card_count >= 4;
+          });
+          const vRect = victim
+            ? postRects.seats.get(victim.player_id) ?? postRects.handRow
+            : postRects.tableCenter;
+          this.spawnBurst("+4", vRect, "red", 240);
+        }
+      }
+    }
+
+    // 2. Cards drawn from draw pile (to viewer hand or opponent seats)
+    if (drawRect) {
+      let anyDrawn = false;
+      for (const seat of state.seats) {
+        const prevSeat = prevState.seats.find((p) => p.player_id === seat.player_id);
+        if (!prevSeat || seat.card_count <= prevSeat.card_count) continue;
+        anyDrawn = true;
+        const delta = seat.card_count - prevSeat.card_count;
+
+        if (seat.player_id === viewerId) {
+          const handRow = this.dockEl.querySelector<HTMLElement>(".player-hand-row");
+          if (handRow && handRow.scrollWidth > handRow.clientWidth) {
+            handRow.scrollLeft = handRow.scrollWidth;
+          }
+          const refreshedPost = this.captureLayoutRects();
+          const prevIds = new Set(prevSeat.hand.map((c) => c.id));
+          const added = seat.hand.filter((c) => !prevIds.has(c.id)).slice(0, 4);
+
+          added.forEach((card, i) => {
+            const toRect = refreshedPost.handCards.get(card.id) ?? refreshedPost.handRow;
+            if (!toRect) {
+              this.flyingHandCardIds.delete(card.id);
+              return;
+            }
+            this.spawnCardFlight({
+              card: "back",
+              from: drawRect,
+              to: toRect,
+              duration: 340,
+              delay: i * 85,
+              startScale: 0.9,
+              endScale: 0.85,
+              startRotate: -6,
+              endRotate: 0,
+              large: false,
+              onArrive: () => {
+                this.flyingHandCardIds.delete(card.id);
+                const realEl = this.dockEl.querySelector<HTMLElement>(
+                  `.player-hand-row [data-card-id="${card.id}"]`
+                );
+                if (realEl && realEl.isConnected) {
+                  realEl.classList.remove("card-hidden-inflight");
+                  this.pulseElement(realEl, "card-pop-in", 280);
+                }
+              },
+            });
+          });
+        } else {
+          const seatRect = postRects.seats.get(seat.player_id);
+          if (!seatRect) continue;
+          if (!playedCard) {
+            this.sound.play("draw");
+          }
+          const count = Math.min(delta, 4);
+          for (let i = 0; i < count; i += 1) {
+            this.spawnCardFlight({
+              card: "back",
+              from: drawRect,
+              to: seatRect,
+              duration: 330,
+              delay: i * 85,
+              startScale: 0.82,
+              endScale: 0.45,
+              startRotate: -5,
+              endRotate: (i - 1) * 7,
+              large: false,
+            });
+          }
+        }
+      }
+      if (anyDrawn) {
+        this.pulseElement(this.tableArenaEl.querySelector("#draw-pile-card"), "pile-bump", 360);
+      }
+    }
+
+    // 3. UNO! callouts & Catch +2 bursts
+    for (const seat of state.seats) {
+      const prevSeat = prevState.seats.find((p) => p.player_id === seat.player_id);
+      if (!prevSeat) continue;
+      if (seat.uno_called && !prevSeat.uno_called) {
+        const targetRect =
+          seat.player_id === viewerId
+            ? postRects.handRow
+            : postRects.seats.get(seat.player_id) ?? postRects.tableCenter;
+        this.spawnBurst("UNO!", targetRect, "gold", 40);
+      }
+      if (seat.last_action === "Caught +2" && prevSeat.last_action !== "Caught +2") {
+        const targetRect =
+          seat.player_id === viewerId
+            ? postRects.handRow
+            : postRects.seats.get(seat.player_id) ?? postRects.tableCenter;
+        this.spawnBurst(`${t(this.lang, "catchBtn")} +2`, targetRect, "red", 40);
+      }
+    }
   }
 
   private renderFeed(): void {

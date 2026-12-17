@@ -1014,6 +1014,207 @@ body {
   50% { opacity: 0.45; }
 }
 
+/* Card & Table FX Animations */
+.fx-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 80;
+  overflow: hidden;
+}
+
+.fx-card {
+  position: fixed;
+  margin: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  z-index: 82;
+  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.55));
+}
+
+.fx-burst {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  z-index: 85;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: fxBurstFloat 850ms cubic-bezier(0.18, 0.88, 0.3, 1) both;
+}
+
+.fx-burst.gold { background: linear-gradient(135deg, #eab308, #b45309); color: #111827; }
+.fx-burst.red { background: linear-gradient(135deg, #ef4444, #991b1b); }
+.fx-burst.blue { background: linear-gradient(135deg, #3b82f6, #1d4ed8); }
+.fx-burst.green { background: linear-gradient(135deg, #22c55e, #15803d); }
+.fx-burst.yellow { background: linear-gradient(135deg, #facc15, #ca8a04); color: #111827; }
+.fx-burst.neutral { background: #334155; }
+
+.discard-wrap {
+  position: relative;
+  width: 78px;
+  height: 114px;
+}
+
+.discard-underlay,
+.discard-top {
+  position: relative;
+  width: 78px;
+  height: 114px;
+}
+
+.discard-underlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.discard-top {
+  z-index: 2;
+}
+
+.card-hidden-inflight {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+.card-deal-in {
+  animation: dealIn 340ms cubic-bezier(0.2, 0.88, 0.3, 1) backwards;
+  animation-delay: calc(var(--deal-idx, 0) * 45ms);
+}
+
+.card-pop-in {
+  animation: cardPopIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.discard-land {
+  animation: discardLand 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.discard-flip-in {
+  animation: discardFlipIn 440ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.pile-bump {
+  animation: pileBump 320ms cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.dir-spin {
+  animation: dirSpin 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.color-burst {
+  animation: colorBurst 620ms ease-out;
+}
+
+@keyframes fxBurstFloat {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -25%) scale(0.55);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -55%) scale(1.14);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(-50%, -85%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -120%) scale(0.92);
+  }
+}
+
+@keyframes dealIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-48px) scale(0.75) rotate(-8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes cardPopIn {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.84) translateY(-14px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.06) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes discardLand {
+  0% {
+    transform: scale(1.14) rotate(-3deg);
+  }
+  60% {
+    transform: scale(0.96) rotate(1deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes discardFlipIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.65) rotateY(90deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotateY(0deg);
+  }
+}
+
+@keyframes pileBump {
+  0% { transform: scale(1); }
+  35% { transform: scale(0.91) translateY(2px); }
+  100% { transform: scale(1); }
+}
+
+@keyframes dirSpin {
+  0% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.18) rotate(180deg); }
+  100% { transform: scale(1) rotate(360deg); }
+}
+
+@keyframes colorBurst {
+  0% { filter: brightness(1); transform: scale(1); }
+  35% { filter: brightness(1.35); transform: scale(1.02); }
+  100% { filter: brightness(1); transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uno-card,
+  .felt-rail,
+  .card-deal-in,
+  .card-pop-in,
+  .discard-land,
+  .discard-flip-in,
+  .pile-bump,
+  .dir-spin,
+  .color-burst,
+  .fx-burst {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 @media (max-width: 960px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr) 250px;

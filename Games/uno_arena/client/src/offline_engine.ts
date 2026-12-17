@@ -845,7 +845,7 @@ export class OfflineUnoEngine {
     this.botTimer = window.setTimeout(() => {
       if (this.stopped || this.turnSeq !== seq) return;
       void this.executeBotTurn(seat, seq);
-    }, 500);
+    }, 780);
   }
 
   private async executeBotTurn(seat: InternalSeat, expectedSeq: number): Promise<void> {

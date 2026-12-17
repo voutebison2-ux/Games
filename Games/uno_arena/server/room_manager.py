@@ -22,7 +22,7 @@ from server.uno_engine import ActionType, ActiveColor, UnoTable
 
 HUMAN_TURN_TIMEOUT_SECONDS = 45.0
 ROUND_AUTO_DEAL_SECONDS = 5.0
-BOT_ACTION_DELAY_SECONDS = 0.5
+BOT_ACTION_DELAY_SECONDS = 0.78
 BOT_CHAT_COOLDOWN_SECONDS = 9.0
 
 _ROOM_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
