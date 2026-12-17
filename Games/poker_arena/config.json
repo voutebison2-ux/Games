@@ -1,0 +1,11 @@
+{
+  "id": "poker_arena",
+  "title": "Poker Arena",
+  "description": "No-Limit Texas Hold'em multiplayer poker with live table chat and 0.6B local LLM AI bots running on the host PC.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 8,
+  "creator": "CO-OP",
+  "tags": ["poker", "cards", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}
