@@ -16,7 +16,7 @@ from typing import Optional
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.03"
+APP_VERSION = "1.0.04"
 _APP_PROC = [None]
 _MUTEX_HANDLE = [None]
 
@@ -48,9 +48,14 @@ def _acquire_mutex():
 def _close_coop_windows() -> None:
     if sys.platform == "win32":
         user32 = ctypes.windll.user32
+        my_pid = os.getpid()
 
         @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         def _cb(hwnd, _lparam):
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == my_pid:
+                return True
             length = user32.GetWindowTextLengthW(hwnd)
             if length > 0:
                 buf = ctypes.create_unicode_buffer(length + 1)
@@ -416,13 +421,13 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(b'{"ok":true}')
 
             def _do_exit():
-                _close_coop_windows()
                 if sys.platform == "win32" and _MUTEX_HANDLE[0]:
                     try:
                         ctypes.windll.kernel32.CloseHandle(_MUTEX_HANDLE[0])
                     except Exception:
                         pass
                     _MUTEX_HANDLE[0] = None
+                _close_coop_windows()
                 os._exit(0)
 
             threading.Thread(target=_do_exit, daemon=True).start()
