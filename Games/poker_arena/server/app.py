@@ -235,6 +235,8 @@ def main() -> None:
     parser.add_argument("--open-browser", action="store_true", help="Open game UI in default browser")
     parser.add_argument("--player", default=os.environ.get("COOP_PLAYER_NAME", ""))
     parser.add_argument("--room", default=os.environ.get("COOP_LOBBY_ID", ""))
+    parser.add_argument("--lang", default=os.environ.get("COOP_LANG", ""))
+    parser.add_argument("--theme", default=os.environ.get("COOP_THEME", ""))
     args = parser.parse_args()
 
     engine = LocalLLMBotEngine(auto_load=not args.no_llm)
@@ -248,6 +250,11 @@ def main() -> None:
         if args.player.strip():
             query_dict["player"] = args.player.strip()
         if args.room.strip():
+            query_dict["lobby"] = sanitize_room_id(args.room)
+        if args.lang.strip().lower() in ("en", "fr", "de"):
+            query_dict["lang"] = args.lang.strip().lower()
+        if args.theme.strip().lower() in ("light", "dark"):
+            query_dict["theme"] = args.theme.strip().lower()
             query_dict["lobby"] = sanitize_room_id(args.room)
         qs = f"?{urlencode(query_dict)}" if query_dict else ""
         url = f"http://127.0.0.1:{args.port}/{qs}"

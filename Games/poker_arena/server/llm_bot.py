@@ -14,7 +14,14 @@ from server.download_model import DEFAULT_MODEL_NAME, ensure_model
 from server.poker_engine import ActionType, GamePhase, LegalActions
 
 Difficulty = Literal["easy", "medium", "hard"]
+Language = Literal["en", "fr", "de"]
 LLMStatus = Literal["unloaded", "downloading", "loading", "ready", "fallback"]
+
+_LANG_NAMES: dict[Language, str] = {
+    "en": "English",
+    "fr": "French",
+    "de": "German",
+}
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*$", re.DOTALL | re.IGNORECASE)
@@ -145,6 +152,7 @@ class BotDecisionContext(TypedDict):
     recent_actions: list[str]
     recent_chat: list[dict[str, str]]
     difficulty: Difficulty
+    language: Language
 
 
 class BotDecision(TypedDict):
@@ -453,12 +461,16 @@ class LocalLLMBotEngine:
             round((legal["call_amount"] / float(max(1, legal["pot_size"] + legal["call_amount"]))) * 100)
         )
 
+        lang: Language = ctx.get("language", "en")
+        lang_name = _LANG_NAMES.get(lang, "English")
         system_prompt = (
             "/no_think\n"
             f"You are {persona.name}, a {persona.style} playing No-Limit Texas Hold'em. "
             f"{difficulty_hint} "
             "Respond ONLY with ONE valid JSON object: "
-            '{"action":"fold|check|call|raise|all_in","amount":<int or null>,"chat":"<short witty line or empty string>"}. '
+            '{"action":"fold|check|call|raise|all_in","amount":<int or null>,"chat":"<short witty line in '
+            + lang_name
+            + ' or empty string>"}. '
             "Never reveal your hole card codes in chat."
         )
         user_prompt = (
@@ -506,15 +518,17 @@ class LocalLLMBotEngine:
         table_summary: str,
         *,
         addressed: bool = False,
+        language: Language = "en",
     ) -> str:
         """Generate a short in-character table chat reply via the 0.6B local LLM."""
         if self.status != "ready" or self._llm is None:
             return random.choice(persona.quips)
 
+        lang_name = _LANG_NAMES.get(language, "English")
         chat_lines = "\n".join(f"{m['sender']}: {m['text']}" for m in recent_chat[-5:]) or "(table quiet)"
         system_prompt = (
             f"You are {persona.name}, a {persona.style} at a friendly poker table. "
-            "Reply with ONE short, natural sentence (max 20 words). No markdown, no quotes, no role labels."
+            f"Reply in {lang_name} with ONE short, natural sentence (max 20 words). No markdown, no quotes, no role labels."
         )
         user_prompt = (
             f"Table: {table_summary}\n"

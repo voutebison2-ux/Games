@@ -15,6 +15,7 @@ from server.llm_bot import (
     BotDecisionContext,
     BotPersona,
     Difficulty,
+    Language,
     LocalLLMBotEngine,
 )
 from server.poker_engine import (
@@ -88,6 +89,7 @@ class PokerRoom:
             "bot_count": 3,
             "bot_difficulty": "medium",
         }
+        self.language: Language = "en"
         self._bot_personas: dict[str, BotPersona] = {}
         self._chat_history: deque[ChatMessage] = deque(maxlen=120)
         self._subscribers: dict[str, list[queue.Queue[tuple[str, dict[str, Any]]]]] = {}
@@ -322,6 +324,10 @@ class PokerRoom:
             diff = str(payload["bot_difficulty"]).strip().lower()
             if diff in ("easy", "medium", "hard"):
                 self.settings["bot_difficulty"] = diff  # type: ignore[assignment]
+        if "language" in payload:
+            lang = str(payload["language"]).strip().lower()
+            if lang in ("en", "fr", "de"):
+                self.language = lang  # type: ignore[assignment]
         if "small_blind" in payload and self.table.phase in ("waiting", "showdown"):
             try:
                 sb = max(5, min(500, int(payload["small_blind"])))
@@ -559,6 +565,7 @@ class PokerRoom:
                 "recent_actions": list(self.table.action_log[-6:]),
                 "recent_chat": recent_chat,
                 "difficulty": self.settings["bot_difficulty"],
+                "language": self.language,
             }
 
         # Run LLM inference OUTSIDE the room lock
@@ -667,6 +674,7 @@ class PokerRoom:
         with self._lock:
             if self._closed or self.table.get_seat_by_player(bot_id) is None:
                 return
+            lang = self.language
             self._typing_bot_name = persona.name
             self._broadcast_locked("typing", lambda _pid: {"typing_bot": persona.name})
 
@@ -676,6 +684,7 @@ class PokerRoom:
             recent_chat,
             summary,
             addressed=addressed,
+            language=lang,
         )
 
         with self._lock:

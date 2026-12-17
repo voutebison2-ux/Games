@@ -219,6 +219,13 @@ def test_flask_api_multiplayer_and_chat() -> None:
 
         lv = client.post("/api/rooms/testroom/leave", json={"player_id": "p2"}).get_json()
         assert lv["ok"]
+
+        set_res = client.post(
+            "/api/rooms/testroom/settings",
+            json={"language": "fr", "bot_difficulty": "hard"},
+        ).get_json()
+        assert set_res["ok"] and set_res["settings"]["bot_difficulty"] == "hard"
+        assert rooms.get_or_create_room("testroom").language == "fr"
     finally:
         rooms.close()
 
@@ -257,6 +264,7 @@ def test_real_0_6b_llm_decision_and_chat() -> None:
         "recent_actions": ["Alice checks"],
         "recent_chat": [{"sender": "Alice", "text": "Nice flop!"}],
         "difficulty": "medium",
+        "language": "en",
     }
     decision = llm.decide_action(ctx)
     assert decision["source"] == "llm"

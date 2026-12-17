@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   Difficulty,
   GamePhase,
+  Language,
   LegalActions,
   SeatView,
   SidePotView,
@@ -327,6 +328,8 @@ export interface OfflineListeners {
   onState: (state: TableState) => void;
   onChat: (msg: ChatMessage) => void;
   onTyping: (botName: string | null) => void;
+  onAiStatus?: (status: "coop_ai" | "fallback", backend?: string) => void;
+  onHandFinished?: (didWin: boolean, chipsAfter: number, wonAmount: number) => void;
 }
 
 export class OfflinePokerEngine {
@@ -359,14 +362,17 @@ export class OfflinePokerEngine {
   private coopPollTimer: number | null = null;
   private seenBusIds = new Set<string>();
   private stopped = false;
+  private language: Language = "en";
 
   constructor(
     private readonly roomId: string,
     playerName: string,
     playerAvatar: string,
     initialSettings: BotSettings,
+    initialLanguage: Language,
     private readonly listeners: OfflineListeners
   ) {
+    this.language = initialLanguage;
     this.settings = { ...initialSettings };
     this.seats[0] = {
       playerId: this.humanId,
@@ -386,9 +392,17 @@ export class OfflinePokerEngine {
       sittingOut: false,
     };
     this.syncBots();
-    this.pushSystem("Standalone offline mode active (start run.bat for host 0.6B LLM bots & LAN multiplayer).");
+    this.pushSystem(
+      COOP.isInIframe()
+        ? "CO-OP table ready (0.6B AI & encrypted stats active)."
+        : "Standalone browser mode active (launch run.bat for host 0.6B LLM & LAN)."
+    );
     this.startHand();
     this.startCoopBusPoll();
+  }
+
+  setLanguage(lang: Language): void {
+    this.language = lang;
   }
 
   destroy(): void {
@@ -476,25 +490,68 @@ export class OfflinePokerEngine {
       const mentioned = bots.find((b) => clean.toLowerCase().includes(b.name.toLowerCase()));
       if (mentioned || Math.random() < 0.45) {
         const chosen = mentioned ?? bots[Math.floor(Math.random() * bots.length)]!;
-        this.listeners.onTyping(chosen.name);
-        window.setTimeout(() => {
-          if (this.stopped) return;
-          this.listeners.onTyping(null);
-          const quips = chosen.persona?.quips ?? ["Nice table!"];
-          const reply = quips[Math.floor(Math.random() * quips.length)]!;
-          this.pushChat({
-            id: `botchat_${Date.now()}`,
-            sender: chosen.name,
-            sender_id: chosen.playerId,
-            is_bot: true,
-            avatar: chosen.avatar,
-            text: reply,
-            timestamp: Date.now() / 1000,
-            kind: "chat",
-          });
-        }, 550);
+        void this.replyBotChat(chosen, clean, Boolean(mentioned));
       }
     }
+  }
+
+  private async replyBotChat(
+    chosen: InternalSeat,
+    triggerText: string,
+    addressed: boolean
+  ): Promise<void> {
+    this.listeners.onTyping(chosen.name);
+    const holeCodes = chosen.holeCards.map(cardCode);
+    const history = this.chatHistory
+      .filter((m) => m.kind === "chat")
+      .slice(-4)
+      .map((m) => ({
+        role: (m.sender_id === chosen.playerId ? "assistant" : "user") as "user" | "assistant",
+        content: `${m.sender}: ${m.text}`,
+      }));
+
+    let replyText = "";
+    if (COOP.isInIframe()) {
+      const persona = chosen.persona ?? OFFLINE_PERSONAS[0]!;
+      const res = await COOP.ai.chat({
+        model: "0.6B",
+        system_prompt: `You are ${chosen.name}, a ${persona.style} at a friendly poker table. Reply with ONE short natural sentence (max 18 words) in ${this.language.toUpperCase()}. Never reveal your cards.`,
+        prompt_prefix: `[Poker Arena | ${this.phase} | Pot $${this.totalPot()} | Board: ${this.community.map(cardCode).join(" ") || "None"}] `,
+        prompt: addressed
+          ? `Player said to you: "${triggerText}". Reply in character.`
+          : `Player said: "${triggerText}". Chime in naturally.`,
+        history,
+        restrictions: {
+          language: this.language,
+          max_tokens: 48,
+          max_chars: 140,
+          temperature: 0.78,
+          json_only: false,
+          forbidden_words: holeCodes,
+        },
+      });
+      if (res.ok && typeof res.reply === "string" && res.reply.trim()) {
+        replyText = res.reply.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
+        this.listeners.onAiStatus?.("coop_ai", res.backend);
+      }
+    }
+
+    if (this.stopped) return;
+    this.listeners.onTyping(null);
+    if (!replyText) {
+      const quips = chosen.persona?.quips ?? ["Nice table!"];
+      replyText = quips[Math.floor(Math.random() * quips.length)]!;
+    }
+    this.pushChat({
+      id: `botchat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      sender: chosen.name,
+      sender_id: chosen.playerId,
+      is_bot: true,
+      avatar: chosen.avatar,
+      text: replyText,
+      timestamp: Date.now() / 1000,
+      kind: "chat",
+    });
   }
 
   private startCoopBusPoll(): void {
@@ -782,6 +839,7 @@ export class OfflinePokerEngine {
       ];
       this.log(`${win.name} won $${pot}`);
       this.pushSystem(`Hand #${this.handNumber}: ${win.name} +$${pot} (Uncontested)`);
+      this.notifyHandFinished();
       return;
     }
 
@@ -920,6 +978,16 @@ export class OfflinePokerEngine {
           out.map((w) => `${w.name} +$${w.amount} (${w.hand_name})`).join("; ")
       );
     }
+    this.notifyHandFinished();
+  }
+
+  private notifyHandFinished(): void {
+    const me = this.seats[0];
+    if (!me) return;
+    const wonAmount = this.winners
+      .filter((w) => w.player_id === me.playerId)
+      .reduce((acc, w) => acc + w.amount, 0);
+    this.listeners.onHandFinished?.(wonAmount > 0, me.chips, wonAmount);
   }
 
   private scheduleNext(): void {
@@ -943,16 +1011,19 @@ export class OfflinePokerEngine {
     this.emitState();
     this.botTimer = window.setTimeout(() => {
       if (this.stopped || this.turnSeq !== seq) return;
-      this.thinkingBotId = null;
-      this.executeOfflineBotTurn(seat);
-    }, 650);
+      void this.executeBotTurn(seat, seq);
+    }, 450);
   }
 
-  private executeOfflineBotTurn(seat: InternalSeat): void {
+  private async executeBotTurn(seat: InternalSeat, expectedSeq: number): Promise<void> {
     const legal = this.getLegalActions(seat.playerId);
-    if (!legal) return;
+    if (!legal) {
+      this.thinkingBotId = null;
+      return;
+    }
+
     const persona = seat.persona ?? OFFLINE_PERSONAS[0]!;
-    const { strength } = estimateStrength(seat.holeCards, this.community);
+    const { strength, label } = estimateStrength(seat.holeCards, this.community);
     const diff: Difficulty = this.settings.bot_difficulty;
     const noise = diff === "easy" ? 0.18 : diff === "hard" ? 0.05 : 0.1;
     const eff = Math.max(0.05, Math.min(0.99, strength + (Math.random() * 2 - 1) * noise));
@@ -977,7 +1048,86 @@ export class OfflinePokerEngine {
       act = "fold";
     }
 
+    let botChat = "";
+    if (COOP.isInIframe()) {
+      const holeCodes = seat.holeCards.map(cardCode);
+      const allowedParts: string[] = [];
+      if (legal.can_fold) allowedParts.push("fold");
+      if (legal.can_check) allowedParts.push("check");
+      if (legal.call_amount > 0) allowedParts.push(`call (${legal.call_amount})`);
+      if (legal.can_raise) {
+        allowedParts.push(`raise (${legal.min_raise_to}..${legal.max_raise_to})`);
+        allowedParts.push(`all_in (${legal.max_raise_to})`);
+      }
+      const chatHist = this.chatHistory
+        .filter((m) => m.kind === "chat")
+        .slice(-4)
+        .map((m) => ({
+          role: (m.sender_id === seat.playerId ? "assistant" : "user") as "user" | "assistant",
+          content: `${m.sender}: ${m.text}`,
+        }));
+
+      const res = await COOP.ai.chat({
+        model: "0.6B",
+        system_prompt: `You are ${persona.name}, a ${persona.style} playing No-Limit Texas Hold'em (${diff} difficulty). Reply ONLY with valid JSON: {"action":"fold|check|call|raise|all_in","amount":<int or null>,"chat":"<short witty line in ${this.language.toUpperCase()} or empty>"}.`,
+        prompt_prefix: `[Poker Arena | Street: ${this.phase} | Pot: $${pot}] `,
+        prompt: `Hole: ${holeCodes.join(" ")} | Board: ${this.community.map(cardCode).join(" ") || "None"} | Hand: ${label} (${Math.round(strength * 100)}/100) | Stack: ${seat.chips} | ToCall: ${legal.call_amount} | Allowed: ${allowedParts.join(", ")} | Suggested: ${act}${amt !== undefined ? ` ${amt}` : ""}`,
+        history: chatHist,
+        restrictions: {
+          language: this.language,
+          max_tokens: 96,
+          max_chars: 260,
+          temperature: diff === "easy" ? 0.65 : diff === "hard" ? 0.22 : 0.38,
+          json_only: true,
+          forbidden_words: holeCodes,
+        },
+      });
+
+      if (this.stopped || this.turnSeq !== expectedSeq) return;
+      if (res.ok && typeof res.reply === "string") {
+        this.listeners.onAiStatus?.("coop_ai", res.backend);
+        const cleaned = res.reply.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
+        const match = cleaned.match(/\{[\s\S]*\}/);
+        if (match) {
+          try {
+            const parsed = JSON.parse(match[0]) as { action?: unknown; amount?: unknown; chat?: unknown };
+            const rawAct = String(parsed.action ?? "").toLowerCase().trim();
+            if (rawAct === "fold" && legal.can_fold) act = "fold";
+            else if (rawAct === "check" && legal.can_check) act = "check";
+            else if (rawAct === "call" && legal.call_amount > 0) act = "call";
+            else if ((rawAct === "raise" || rawAct === "bet") && legal.can_raise) {
+              act = "raise";
+              const rawAmt = typeof parsed.amount === "number" ? Math.round(parsed.amount) : legal.min_raise_to;
+              amt = Math.max(legal.min_raise_to, Math.min(legal.max_raise_to, rawAmt));
+            } else if ((rawAct === "all_in" || rawAct === "all-in") && legal.can_raise) {
+              act = "all_in";
+              amt = legal.max_raise_to;
+            }
+            if (typeof parsed.chat === "string") {
+              botChat = parsed.chat.trim().slice(0, 120);
+            }
+          } catch {
+            // Keep heuristic decision if malformed JSON
+          }
+        }
+      }
+    }
+
+    if (this.stopped || this.turnSeq !== expectedSeq) return;
+    this.thinkingBotId = null;
     this.applyAction(seat.playerId, act, amt);
+    if (botChat) {
+      this.pushChat({
+        id: `botturn_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        sender: seat.name,
+        sender_id: seat.playerId,
+        is_bot: true,
+        avatar: seat.avatar,
+        text: botChat,
+        timestamp: Date.now() / 1000,
+        kind: "chat",
+      });
+    }
     this.emitState();
     this.scheduleNext();
   }

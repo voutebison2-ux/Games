@@ -1,0 +1,7 @@
+models/*.gguf
+models/*.part
+client/node_modules/
+server/**/__pycache__/
+**/__pycache__/
+.pytest_cache/
+*.pyc

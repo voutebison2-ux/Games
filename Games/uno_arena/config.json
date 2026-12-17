@@ -1,0 +1,11 @@
+{
+  "id": "uno_arena",
+  "title": "UNO Arena",
+  "description": "Classic UNO multiplayer card game with Skip, Reverse, Draw Two, Wild +4, UNO callouts, EN/FR/DE localization, light/dark theme sync, CO-OP lobbies, encrypted stats, live chat, and 0.6B AI bots.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 8,
+  "creator": "CO-OP",
+  "tags": ["uno", "cards", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

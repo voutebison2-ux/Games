@@ -1,0 +1,11 @@
+{
+  "id": "battleship_arena",
+  "title": "Battleship Arena",
+  "description": "Classic 10x10 naval warfare with EN/FR/DE localization, light/dark theme sync, CO-OP lobbies, encrypted stats, live chat, and 0.6B AI admirals.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 2,
+  "creator": "CO-OP",
+  "tags": ["battleship", "strategy", "board", "multiplayer", "bots", "chat", "llm"],
+  "settings": ["bots_enabled", "bot_difficulty"]
+}

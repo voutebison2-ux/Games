@@ -1,22 +1,35 @@
 :root {
-  --bg-deep: #07110d;
-  --bg-panel: rgba(11, 22, 18, 0.94);
-  --bg-panel-elev: rgba(18, 34, 28, 0.96);
-  --border-subtle: rgba(212, 175, 55, 0.22);
-  --border-strong: rgba(212, 175, 55, 0.55);
+  --coop-bg: #121215;
+  --coop-surface: #1e2422;
+  --coop-card: #25252b;
+  --coop-border: #34343c;
+  --coop-text: #f4f4f6;
+  --coop-muted: #9898a2;
+  --coop-accent: #0088ff;
+
+  --bg-deep: var(--coop-bg);
+  --bg-panel: var(--coop-surface);
+  --bg-panel-elev: var(--coop-card);
+  --border-subtle: var(--coop-border);
+  --border-strong: rgba(212, 175, 55, 0.58);
   --gold: #eab308;
   --gold-soft: #f5d061;
   --felt-center: #146c43;
   --felt-edge: #0a3c25;
   --rail-wood: #3d2111;
   --rail-highlight: #61351c;
-  --text-main: #f3f6f4;
-  --text-muted: #98afa3;
+  --text-main: var(--coop-text);
+  --text-muted: var(--coop-muted);
   --danger: #ef4444;
   --success: #22c55e;
-  --info: #38bdf8;
+  --info: var(--coop-accent);
   --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "Cascadia Code", Consolas, "Courier New", monospace;
+}
+
+:root[data-theme="light"] {
+  --gold-soft: #b45309;
+  --border-strong: rgba(0, 136, 255, 0.45);
 }
 
 * {
@@ -30,10 +43,16 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: radial-gradient(circle at 38% 45%, #0f291e 0%, var(--bg-deep) 78%);
-  color: var(--text-main);
+  background: var(--coop-bg);
+  color: var(--coop-text);
   font-family: var(--font-sans);
   user-select: none;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
 }
 
 #app {
@@ -51,8 +70,8 @@ body {
   justify-content: space-between;
   gap: 10px;
   padding: 0 14px;
-  background: rgba(7, 15, 12, 0.96);
-  border-bottom: 1px solid var(--border-subtle);
+  background: var(--coop-surface);
+  border-bottom: 1px solid var(--coop-border);
   z-index: 30;
 }
 
@@ -79,10 +98,14 @@ body {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: var(--text-main);
+  background: var(--coop-card);
+  border: 1px solid var(--coop-border);
+  color: var(--coop-text);
   white-space: nowrap;
+}
+
+.pill-accent {
+  border-color: var(--coop-accent);
 }
 
 .pill-dot {
@@ -114,36 +137,13 @@ body {
   min-width: 0;
 }
 
-.room-form {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.input-sm {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-main);
-  font-size: 12px;
-  font-family: var(--font-mono);
-  outline: none;
-  width: 118px;
-}
-
-.input-sm:focus {
-  border-color: var(--gold);
-}
-
 .btn-top {
   height: 30px;
   padding: 0 10px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-main);
+  border: 1px solid var(--coop-border);
+  background: var(--coop-card);
+  color: var(--coop-text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -152,8 +152,7 @@ body {
 }
 
 .btn-top:hover {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: var(--border-strong);
+  border-color: var(--coop-accent);
 }
 
 .btn-top.gold {
@@ -162,8 +161,8 @@ body {
 }
 
 .btn-top.danger {
-  border-color: rgba(239, 68, 68, 0.45);
-  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.55);
+  color: var(--danger);
 }
 
 /* Main Workspace */
@@ -530,8 +529,8 @@ body {
 
 /* Action Dock */
 .action-dock {
-  background: rgba(7, 15, 12, 0.96);
-  border-top: 1px solid var(--border-subtle);
+  background: var(--coop-surface);
+  border-top: 1px solid var(--coop-border);
   padding: 10px 16px;
   display: flex;
   align-items: center;
@@ -601,22 +600,22 @@ body {
   gap: 6px;
   padding: 4px 8px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--coop-card);
+  border: 1px solid var(--coop-border);
 }
 
 .raise-slider {
   width: 110px;
-  accent-color: var(--gold);
+  accent-color: var(--coop-accent);
 }
 
 .raise-num {
   width: 68px;
   height: 28px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(0, 0, 0, 0.4);
-  color: var(--gold-soft);
+  border: 1px solid var(--coop-border);
+  background: var(--coop-bg);
+  color: var(--coop-text);
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 700;
@@ -627,22 +626,22 @@ body {
   height: 26px;
   padding: 0 7px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-main);
+  border: 1px solid var(--coop-border);
+  background: var(--coop-card);
+  color: var(--coop-text);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .btn-quick:hover {
-  border-color: var(--gold);
+  border-color: var(--coop-accent);
 }
 
 /* Right Sidebar (Chat & Log) */
 .sidebar {
-  background: rgba(8, 17, 13, 0.98);
-  border-left: 1px solid var(--border-subtle);
+  background: var(--coop-surface);
+  border-left: 1px solid var(--coop-border);
   display: grid;
   grid-template-rows: 40px minmax(0, 1fr) auto auto;
   min-height: 0;
@@ -704,29 +703,39 @@ body {
 .chat-sender {
   font-weight: 700;
   font-size: 11.5px;
-  color: #e2e8f0;
+  color: var(--coop-text);
   display: flex;
   align-items: center;
   gap: 5px;
 }
 
 .chat-text {
-  color: #d1ddd6;
+  color: var(--coop-text);
+  opacity: 0.92;
   word-break: break-word;
   user-select: text;
+}
+
+.chat-item.system {
+  background: rgba(0, 136, 255, 0.08);
+  border: 1px solid var(--coop-border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  color: var(--coop-text);
+  font-size: 11.5px;
 }
 
 .typing-bar {
   min-height: 22px;
   padding: 2px 10px;
   font-size: 11px;
-  color: #7dd3fc;
+  color: var(--coop-accent);
   font-style: italic;
 }
 
 .chat-compose {
   padding: 8px 10px 10px;
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--coop-border);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -747,16 +756,16 @@ body {
   flex: 1;
   height: 32px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-main);
+  border: 1px solid var(--coop-border);
+  background: var(--coop-bg);
+  color: var(--coop-text);
   padding: 0 9px;
   font-size: 12.5px;
   outline: none;
 }
 
 .chat-input:focus {
-  border-color: var(--gold);
+  border-color: var(--coop-accent);
 }
 
 /* Settings Popover */
@@ -764,12 +773,13 @@ body {
   position: fixed;
   top: 56px;
   right: 16px;
-  width: 280px;
-  background: var(--bg-panel-elev);
-  border: 1px solid var(--border-strong);
+  width: 295px;
+  background: var(--coop-surface);
+  color: var(--coop-text);
+  border: 1px solid var(--coop-border);
   border-radius: 12px;
   padding: 14px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -790,21 +800,44 @@ body {
 
 .setting-row select,
 .setting-row input[type="number"] {
-  background: rgba(0, 0, 0, 0.4);
-  color: var(--text-main);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: var(--coop-bg);
+  color: var(--coop-text);
+  border: 1px solid var(--coop-border);
   border-radius: 6px;
-  padding: 4px 8px;
+  padding: 5px 8px;
   font-size: 12px;
+  outline: none;
 }
 
-.lan-banner {
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.stat-cell {
+  background: var(--coop-card);
+  border: 1px solid var(--coop-border);
+  border-radius: 8px;
+  padding: 6px;
+  text-align: center;
+}
+
+.stat-val {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--coop-accent);
+}
+
+.stat-lbl {
+  font-size: 10px;
+  color: var(--coop-muted);
+}
+
+.tamper-warn {
   font-size: 11px;
-  color: var(--text-muted);
-  background: rgba(0, 0, 0, 0.35);
-  padding: 6px 8px;
-  border-radius: 6px;
-  word-break: break-all;
+  color: var(--danger);
+  font-weight: 600;
 }
 
 @keyframes pulse {

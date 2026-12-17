@@ -3,6 +3,7 @@ import type {
   BotSettings,
   ChatMessage,
   HealthResponse,
+  Language,
   RoomSummary,
   TableState,
 } from "./types";
@@ -53,15 +54,21 @@ export async function detectHostBaseUrl(): Promise<{
   baseUrl: string | null;
   health: HealthResponse | null;
 }> {
-  const candidates = ["", "http://127.0.0.1:54555"];
+  let inIframe = false;
+  try {
+    inIframe = window.parent !== window;
+  } catch {
+    inIframe = true;
+  }
+  const candidates = inIframe ? [""] : ["", "http://127.0.0.1:54555"];
   for (const base of candidates) {
     try {
       const health = await fetchJsonWithTimeout<HealthResponse>(
         `${base}/api/health`,
         { method: "GET" },
-        1100
+        900
       );
-      if (health && health.ok && typeof health.llm_status === "string") {
+      if (health && health.ok && typeof health.llm_status === "string" && typeof health.lan_url === "string") {
         return { baseUrl: base, health };
       }
     } catch {
@@ -163,7 +170,7 @@ export class PokerHostClient {
 
   async updateSettings(
     roomId: string,
-    settings: Partial<BotSettings> & { small_blind?: number; big_blind?: number }
+    settings: Partial<BotSettings> & { small_blind?: number; big_blind?: number; language?: Language }
   ): Promise<BotSettings> {
     const res = await fetchJsonWithTimeout<{ ok: boolean; settings: BotSettings }>(
       `${this.baseUrl}/api/rooms/${encodeURIComponent(roomId)}/settings`,
