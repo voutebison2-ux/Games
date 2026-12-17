@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Standalone desktop app launcher for CO-OP (serves main.html in a native app window)."""
+
+import ctypes
+import http.server
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Optional
+
+BASE_DIR = Path(__file__).resolve().parent
+HTML_PATH = BASE_DIR / "main.html"
+VERSION_FILE = BASE_DIR / "VERSION"
+APP_VERSION = "1.0.00"
+DATA_DIR = BASE_DIR / "data"
+DOWNLOADS_DIR = BASE_DIR / "downloads"
+REPOS_FILE = BASE_DIR / "repos.json"
+ACCOUNT_FILE = DATA_DIR / "account.json"
+USED_NAMES_FILE = DATA_DIR / "used_names.json"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+DOWNLOADED_FILE = DATA_DIR / "downloaded.json"
+GAME_SETTINGS_FILE = DATA_DIR / "game_settings.json"
+HIGHSCORES_FILE = DATA_DIR / "highscores.json"
+ECONOMY_FILE = DATA_DIR / "economy.json"
+DEFAULT_SETTINGS = {"language": "en", "dark_mode": False, "window_mode": "windowed", "hide_taskbar": False, "tos_accepted": False, "tos_version": "", "hide_key": "F9", "max_downloaded_games": 5}
+ACTIVE_GAME_PLAYERS = {"poker": 0, "roulette": 0, "quickdraw": 0, "bombpass": 0, "snake": 0}
+COOP_BUS_MESSAGES = []
+_ENC_KEY = b"COOP_PARTY_2026_SECRET_KEY"
+
+
+def _xor_crypt(raw: bytes) -> bytes:
+    return bytes(b ^ _ENC_KEY[i % len(_ENC_KEY)] for i, b in enumerate(raw))
+
+
+def _load_json(path: Path, default):
+    try:
+        if path.exists():
+            import base64
+            raw = path.read_bytes()
+            try:
+                dec = _xor_crypt(base64.b64decode(raw)).decode("utf-8")
+                return json.loads(dec)
+            except Exception:
+                return json.loads(raw.decode("utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+def _save_json(path: Path, data) -> None:
+    import base64
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(data, indent=2).encode("utf-8")
+    enc = base64.b64encode(_xor_crypt(raw))
+    path.write_bytes(enc)
+
+GAMES_DATA = []
+
+
+def _scan_repos():
+    repos = _load_json(REPOS_FILE, [])
+    if not isinstance(repos, list):
+        return []
+    results = []
+    import urllib.request
+    for repo in repos:
+        api_url = f"https://api.github.com/repos/{repo}/contents/Games"
+        try:
+            req = urllib.request.Request(api_url, headers={"User-Agent": "CO-OP-Platform"})
+            with urllib.request.urlopen(req, timeout=6.0) as r:
+                items = json.loads(r.read().decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if item.get("type") != "dir":
+                continue
+            folder_name = item.get("name", "")
+            if not folder_name:
+                continue
+            g_dir = DOWNLOADS_DIR / folder_name
+            g_dir.mkdir(parents=True, exist_ok=True)
+            base_raw = f"https://raw.githubusercontent.com/{repo}/main/Games/{folder_name}"
+            try:
+                with urllib.request.urlopen(f"{base_raw}/config.json", timeout=3.0) as cr:
+                    (g_dir / "config.json").write_bytes(cr.read())
+            except Exception:
+                pass
+            for asset in ("banner.png", "icon.png"):
+                if not (g_dir / asset).exists():
+                    try:
+                        with urllib.request.urlopen(f"{base_raw}/{asset}", timeout=3.0) as ar:
+                            (g_dir / asset).write_bytes(ar.read())
+                    except Exception:
+                        pass
+            cfg = {}
+            cfg_path = g_dir / "config.json"
+            if cfg_path.exists():
+                try:
+                    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                except Exception:
+                    cfg = {}
+            results.append({
+                "id": cfg.get("id", folder_name),
+                "folder": folder_name,
+                "repo": repo,
+                "title": cfg.get("title", folder_name),
+                "description": cfg.get("description", ""),
+                "desc": cfg.get("description", ""),
+                "max_players_per_server": cfg.get("max_players_per_server", 8),
+                "creator": cfg.get("creator", "Community"),
+                "tags": cfg.get("tags", []),
+                "settings": cfg.get("settings", []),
+                "icon": f"/downloads/{folder_name}/icon.png" if (g_dir / "icon.png").exists() else "",
+                "banner": f"/downloads/{folder_name}/banner.png" if (g_dir / "banner.png").exists() else "",
+                "sub": f"Max {cfg.get('max_players_per_server', 8)} · {cfg.get('creator', 'Community')}",
+            })
+    return results
+
+GWL_EXSTYLE = -20
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_TOOLWINDOW = 0x00000080
+SW_HIDE = 0
+SW_SHOW = 5
+SW_MAXIMIZE = 3
+SW_RESTORE = 9
+
+
+def _find_app_browser() -> Optional[str]:
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
+    return None
+
+
+def _find_coop_hwnd() -> int:
+    if sys.platform != "win32":
+        return 0
+    user32 = ctypes.windll.user32
+    found = [0]
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _enum_cb(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if "CO-OP" in buf.value:
+                found[0] = hwnd
+                return False
+        return True
+
+    user32.EnumWindows(_enum_cb, 0)
+    return found[0]
+
+
+_VK_MAP = {
+    **{f"F{i}": 0x6F + i for i in range(1, 13)},
+    **{chr(c): c for c in range(ord("A"), ord("Z") + 1)},
+    **{str(d): ord(str(d)) for d in range(10)},
+}
+_HIDDEN_HWND = [0]
+
+
+def _set_boss_hidden(hide: bool) -> None:
+    if sys.platform != "win32":
+        return
+    user32 = ctypes.windll.user32
+    hwnd = _find_coop_hwnd() or _HIDDEN_HWND[0]
+    if not hwnd:
+        return
+    _HIDDEN_HWND[0] = hwnd
+    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    if hide:
+        style = (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        user32.ShowWindow(hwnd, SW_HIDE)
+    else:
+        style = (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        user32.ShowWindow(hwnd, SW_SHOW)
+        user32.SetForegroundWindow(hwnd)
+
+
+def _hotkey_listener() -> None:
+    if sys.platform != "win32":
+        return
+    import time
+    user32 = ctypes.windll.user32
+    was_down = False
+    while True:
+        time.sleep(0.05)
+        cfg = _load_json(SETTINGS_FILE, {})
+        key_name = str(cfg.get("hide_key", "F9")).upper()
+        vk = _VK_MAP.get(key_name, 0x78)
+        down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
+        ctrl = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
+        if down and not was_down:
+            _set_boss_hidden(not ctrl)
+        was_down = down
+
+
+def _apply_window_mode(mode: Optional[str] = None, hide_taskbar: Optional[bool] = None) -> None:
+    if sys.platform != "win32":
+        return
+    hwnd = _find_coop_hwnd()
+    if not hwnd:
+        return
+    user32 = ctypes.windll.user32
+    if mode == "fullscreen":
+        user32.ShowWindow(hwnd, SW_MAXIMIZE)
+    elif mode == "windowed":
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    if hide_taskbar is not None:
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if hide_taskbar:
+            style = (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+        else:
+            style = (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        user32.ShowWindow(hwnd, SW_HIDE)
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        user32.ShowWindow(hwnd, SW_SHOW)
+
+
+class AppHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/api/coop/context":
+            acc = _load_json(ACCOUNT_FILE, None)
+            gs = _load_json(GAME_SETTINGS_FILE, {})
+            payload = {"ok": True, "account": acc, "game_settings": gs, "api_version": APP_VERSION}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+        if self.path == "/api/coop/messages":
+            payload = {"ok": True, "messages": COOP_BUS_MESSAGES[-50:]}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+        if self.path == "/api/state":
+            acc = _load_json(ACCOUNT_FILE, None)
+            settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            downloaded = _load_json(DOWNLOADED_FILE, [])
+            remote_ver = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else APP_VERSION
+            try:
+                import urllib.request
+                with urllib.request.urlopen("https://raw.githubusercontent.com/voutebison2-ux/Games/main/Latest%20Version", timeout=2.0) as vr:
+                    v_txt = vr.read().decode("utf-8").strip()
+                    if v_txt:
+                        remote_ver = v_txt
+            except Exception:
+                pass
+            online = [acc["name"]] if acc and acc.get("name") else []
+            payload = {
+                "account": acc,
+                "settings": settings,
+                "games": _scan_repos(),
+                "online": online,
+                "game_counts": ACTIVE_GAME_PLAYERS,
+                "downloaded": downloaded,
+                "game_settings": _load_json(GAME_SETTINGS_FILE, {}),
+                "highscores": _load_json(HIGHSCORES_FILE, {}),
+                "economy": _load_json(ECONOMY_FILE, {"balance": 100, "currency": "CO-OP Coins"}),
+                "local_version": APP_VERSION,
+                "remote_version": remote_ver,
+                "update_required": remote_ver != APP_VERSION,
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            data = {}
+
+        resp = {"ok": True}
+        if self.path == "/api/coop/send":
+            COOP_BUS_MESSAGES.append(data)
+            if len(COOP_BUS_MESSAGES) > 200:
+                del COOP_BUS_MESSAGES[:-200]
+            resp = {"ok": True}
+        elif self.path == "/api/economy":
+            econ = _load_json(ECONOMY_FILE, {"balance": 100, "currency": "CO-OP Coins"})
+            amt = int(data.get("amount", 0))
+            action = data.get("action", "grant")
+            if action == "spend":
+                if econ["balance"] >= amt:
+                    econ["balance"] -= amt
+                    _save_json(ECONOMY_FILE, econ)
+                    resp = {"ok": True, "economy": econ}
+                else:
+                    resp = {"ok": False, "error": "Insufficient balance", "economy": econ}
+            else:
+                econ["balance"] += amt
+                _save_json(ECONOMY_FILE, econ)
+                resp = {"ok": True, "economy": econ}
+        elif self.path == "/api/ads/event":
+            ad_file = DATA_DIR / "ad_stats.json"
+            stats = _load_json(ad_file, {"impressions": 0, "clicks": 0})
+            ev = data.get("type", "impression")
+            if ev == "click":
+                stats["clicks"] = stats.get("clicks", 0) + 1
+            else:
+                stats["impressions"] = stats.get("impressions", 0) + 1
+            _save_json(ad_file, stats)
+            resp = {"ok": True, "stats": stats}
+        elif self.path == "/api/shutdown":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+            threading.Thread(target=lambda: os._exit(0), daemon=True).start()
+            return
+        elif self.path == "/api/update":
+            if VERSION_FILE.exists():
+                VERSION_FILE.write_text(APP_VERSION + "\n", encoding="utf-8")
+            resp = {"ok": True}
+        elif self.path == "/api/game_settings":
+            cur = _load_json(GAME_SETTINGS_FILE, {})
+            gid = str(data.get("game", "snake"))
+            cur[gid] = {
+                "bots_enabled": bool(data.get("bots_enabled", True)),
+                "bot_count": int(data.get("bot_count", 2)),
+                "bot_difficulty": str(data.get("bot_difficulty", "medium")),
+            }
+            _save_json(GAME_SETTINGS_FILE, cur)
+            resp = {"ok": True, "game_settings": cur}
+        elif self.path == "/api/highscore":
+            cur = _load_json(HIGHSCORES_FILE, {})
+            gid = str(data.get("game", "snake"))
+            score = int(data.get("score", 0))
+            if score > cur.get(gid, 0):
+                cur[gid] = score
+                _save_json(HIGHSCORES_FILE, cur)
+            resp = {"ok": True, "highscores": cur}
+        elif self.path == "/api/download":
+            game_id = str(data.get("game", ""))
+            folder = str(data.get("folder") or game_id)
+            settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            max_dl = max(1, int(settings.get("max_downloaded_games", 5)))
+            downloaded = _load_json(DOWNLOADED_FILE, [])
+            if game_id and game_id not in downloaded:
+                while len(downloaded) >= max_dl:
+                    oldest = downloaded.pop(0)
+                    old_dir = DOWNLOADS_DIR / oldest
+                    if old_dir.exists():
+                        shutil.rmtree(old_dir, ignore_errors=True)
+                g_dir = DOWNLOADS_DIR / folder
+                g_dir.mkdir(parents=True, exist_ok=True)
+                repo = str(data.get("repo", "voutebison2-ux/Games"))
+                base_raw = f"https://raw.githubusercontent.com/{repo}/main/Games/{folder}"
+                import urllib.request
+                for fname in ("config.json", "icon.png", "banner.png"):
+                    try:
+                        with urllib.request.urlopen(f"{base_raw}/{fname}", timeout=3.0) as r:
+                            (g_dir / fname).write_bytes(r.read())
+                    except Exception:
+                        pass
+                downloaded.append(game_id)
+                _save_json(DOWNLOADED_FILE, downloaded)
+            resp = {"ok": True, "downloaded": downloaded}
+        elif self.path == "/api/launch":
+            game_id = str(data.get("game", "poker"))
+            for k in ACTIVE_GAME_PLAYERS:
+                ACTIVE_GAME_PLAYERS[k] = 0
+            if game_id in ACTIVE_GAME_PLAYERS:
+                ACTIVE_GAME_PLAYERS[game_id] = 1
+            friends = set(f.lower() for f in _load_json(DATA_DIR / "friends.json", []))
+            servers = _load_json(DATA_DIR / "servers.json", [])
+            game_servers = [s for s in servers if s.get("game") == game_id and s.get("players", 0) < s.get("max", 8)]
+            friend_srv = next((s for s in game_servers if any(p.lower() in friends for p in s.get("members", []))), None)
+            if friend_srv:
+                chosen = friend_srv
+                reason = "Joined friend's server"
+            elif game_servers:
+                chosen = max(game_servers, key=lambda s: s.get("players", 0))
+                reason = "Joined fullest server"
+            else:
+                import random
+                chosen = {"id": f"COOP-{random.randint(1000, 9999)}", "game": game_id, "players": 1, "max": 8}
+                reason = "Created new server"
+            resp = {"ok": True, "game": game_id, "lobby": chosen["id"], "reason": reason}
+        elif self.path == "/api/settings":
+            cur = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            cur.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS})
+            _save_json(SETTINGS_FILE, cur)
+            if "window_mode" in data or "hide_taskbar" in data:
+                _apply_window_mode(mode=data.get("window_mode"), hide_taskbar=data.get("hide_taskbar"))
+            resp = {"ok": True, "settings": cur}
+        elif self.path == "/api/window":
+            _apply_window_mode(mode=data.get("mode"), hide_taskbar=data.get("hide_taskbar"))
+        elif self.path == "/api/account":
+            name = str(data.get("name", "")).strip()
+            desc = str(data.get("description", "")).strip()
+            img = str(data.get("image", "😎")).strip() or "😎"
+            cur = _load_json(ACCOUNT_FILE, None)
+            used = _load_json(USED_NAMES_FILE, [])
+            cur_name = (cur.get("name") or "").lower() if cur else ""
+            if not name:
+                resp = {"ok": False, "error": "Name cannot be empty."}
+            elif name.lower() != cur_name and any(u.lower() == name.lower() for u in used):
+                resp = {"ok": False, "error": "That name is already taken."}
+            else:
+                if cur_name and cur_name != name.lower():
+                    used = [u for u in used if u.lower() != cur_name]
+                if not any(u.lower() == name.lower() for u in used):
+                    used.append(name)
+                _save_json(USED_NAMES_FILE, used)
+                acc = {"name": name, "description": desc, "image": img}
+                _save_json(ACCOUNT_FILE, acc)
+                resp = {"ok": True, "account": acc}
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+
+def _open_app_window(port: int) -> None:
+    url = f"http://127.0.0.1:{port}/main.html"
+    browser = _find_app_browser()
+    if browser:
+        profile_dir = str(DATA_DIR / "browser_profile")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen([
+            browser,
+            f"--app={url}",
+            f"--user-data-dir={profile_dir}",
+            "--window-size=1120,680",
+        ])
+    else:
+        import webbrowser
+        webbrowser.open(url)
+
+
+def _show_splash():
+    try:
+        import tkinter as tk
+        sp = tk.Tk()
+        sp.overrideredirect(True)
+        sp.attributes("-topmost", True)
+        w, h = 240, 100
+        sw, sh = sp.winfo_screenwidth(), sp.winfo_screenheight()
+        sp.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
+        sp.configure(bg="#121215")
+        tk.Label(sp, text="CO-OP", fg="#ffffff", bg="#121215", font=("Segoe UI", 16, "bold")).pack(pady=(18, 2))
+        tk.Label(sp, text="Loading...", fg="#9898a2", bg="#121215", font=("Segoe UI", 10)).pack()
+        sp.update()
+        return sp
+    except Exception:
+        return None
+
+
+def main() -> None:
+    PORT = 54549
+    splash = _show_splash()
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), AppHandler)
+    except OSError:
+        if splash:
+            splash.destroy()
+        if sys.platform == "win32":
+            res = ctypes.windll.user32.MessageBoxW(
+                0,
+                "Another instance of CO-OP is already open.\nDo you want to terminate it and open a new instance?",
+                "CO-OP",
+                0x04 | 0x20 | 0x40000,  # MB_YESNO | MB_ICONQUESTION | MB_TOPMOST
+            )
+            if res != 6:  # IDYES
+                return
+        try:
+            import urllib.request
+            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/shutdown", data=b"{}", method="POST")
+            urllib.request.urlopen(req, timeout=1)
+        except Exception:
+            pass
+        import time
+        time.sleep(0.4)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), AppHandler)
+
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=_hotkey_listener, daemon=True).start()
+    _open_app_window(PORT)
+    if splash:
+        splash.after(1200, splash.destroy)
+        splash.mainloop()
+    # Keep background service alive after window closes for fast restart & data persistence
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()
