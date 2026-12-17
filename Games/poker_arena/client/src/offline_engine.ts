@@ -79,7 +79,10 @@ interface OfflinePersona {
   style: string;
   aggression: number;
   tightness: number;
-  quips: string[];
+  bluffFreq: number;
+  trapFreq: number;
+  quips: Record<Language, string[]>;
+  raiseQuips: Record<Language, string[]>;
 }
 
 const OFFLINE_PERSONAS: OfflinePersona[] = [
@@ -89,7 +92,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "loose-aggressive shark",
     aggression: 0.82,
     tightness: 0.35,
-    quips: ["Hope you brought extra chips.", "Too cheap to fold?", "Pressure makes diamonds."],
+    bluffFreq: 0.28,
+    trapFreq: 0.08,
+    quips: {
+      en: ["Hope you brought extra chips.", "Too cheap to fold?", "Pressure makes diamonds."],
+      fr: ["J'espère que tu as des jetons en réserve.", "Trop radin pour coucher ?", "La pression crée des diamants."],
+      de: ["Hoffentlich hast du genug Chips dabei.", "Zu geizig zum Passen?", "Druck macht Diamanten."],
+    },
+    raiseQuips: {
+      en: ["Time to turn up the heat!", "Pay to see the next card."],
+      fr: ["On augmente la température !", "Paye pour voir la suite."],
+      de: ["Zeit, den Druck zu erhöhen!", "Zahl, wenn du sehen willst."],
+    },
   },
   {
     name: "Professor",
@@ -97,7 +111,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "tight-analytical math shark",
     aggression: 0.55,
     tightness: 0.72,
-    quips: ["Pot odds govern this call.", "Interesting sizing.", "Patience wins."],
+    bluffFreq: 0.1,
+    trapFreq: 0.12,
+    quips: {
+      en: ["Pot odds govern this call.", "Interesting sizing.", "Patience beats impulse."],
+      fr: ["Les cotes du pot dictent ce choix.", "Mise intéressante.", "La patience bat l'impulsion."],
+      de: ["Die Pot Odds entscheiden hier.", "Interessante Einsatzgröße.", "Geduld schlägt Impuls."],
+    },
+    raiseQuips: {
+      en: ["Expected value demands a raise.", "Mathematically, this is optimal."],
+      fr: ["L'espérance mathématique exige une relance.", "C'est optimal."],
+      de: ["Der Erwartungswert verlangt eine Erhöhung.", "Mathematisch optimal."],
+    },
   },
   {
     name: "Lucky",
@@ -105,7 +130,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "cheerful draw-chaser",
     aggression: 0.45,
     tightness: 0.28,
-    quips: ["Good feeling about this river!", "Nice hand!", "Always fun at this table."],
+    bluffFreq: 0.15,
+    trapFreq: 0.05,
+    quips: {
+      en: ["Good feeling about this river!", "Nice hand!", "Always fun at this table."],
+      fr: ["Je sens bien cette rivière !", "Jolie main !", "Super ambiance ici."],
+      de: ["Habe ein gutes Gefühl beim River!", "Schöne Hand!", "Immer lustig hier."],
+    },
+    raiseQuips: {
+      en: ["Feeling lucky—let's go!", "One time, dealer!"],
+      fr: ["Je me sens chanceux, allons-y !", "Allez croupier !"],
+      de: ["Ich fühl das Glück—los!", "Einmal bitte, Dealer!"],
+    },
   },
   {
     name: "Shadow",
@@ -113,7 +149,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "mysterious slow-player",
     aggression: 0.68,
     tightness: 0.58,
-    quips: ["Quiet tables hide sharp teeth.", "Sure you want to call?", "Read the silence."],
+    bluffFreq: 0.24,
+    trapFreq: 0.35,
+    quips: {
+      en: ["Quiet tables hide sharp teeth.", "Sure you want to call?", "Read the silence."],
+      fr: ["Les eaux calmes cachent les requins.", "Sûr de vouloir suivre ?", "Lis le silence."],
+      de: ["Stille Wasser sind tief.", "Sicher, dass du mitgehen willst?", "Lies das Schweigen."],
+    },
+    raiseQuips: {
+      en: ["Springing the trap.", "Shadows strike when you blink."],
+      fr: ["Le piège se referme.", "L'ombre frappe sans prévenir."],
+      de: ["Die Falle schnappt zu.", "Aus dem Schatten."],
+    },
   },
   {
     name: "Tank",
@@ -121,7 +168,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "patient rock",
     aggression: 0.5,
     tightness: 0.8,
-    quips: ["Waiting for a real hand.", "No rush.", "Solid spot."],
+    bluffFreq: 0.06,
+    trapFreq: 0.15,
+    quips: {
+      en: ["Waiting for a real hand.", "No rush.", "Solid spot."],
+      fr: ["J'attends une vraie main.", "Pas de précipitation.", "Coup solide."],
+      de: ["Warte auf eine echte Hand.", "Keine Eile.", "Solider Spot."],
+    },
+    raiseQuips: {
+      en: ["Heavy artillery coming through.", "I only bet when I have it."],
+      fr: ["L'artillerie lourde arrive.", "Je ne mise qu'avec du lourd."],
+      de: ["Schwere Artillerie.", "Ich setze nur mit starken Karten."],
+    },
   },
   {
     name: "Nova",
@@ -129,7 +187,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "fearless high-roller",
     aggression: 0.88,
     tightness: 0.42,
-    quips: ["Play for real stacks!", "All gas, no brakes.", "Bold move."],
+    bluffFreq: 0.3,
+    trapFreq: 0.06,
+    quips: {
+      en: ["Play for real stacks!", "All gas, no brakes.", "Bold move."],
+      fr: ["Jouons pour de vrais tapis !", "Pied au plancher.", "Audacieux."],
+      de: ["Spielen wir um echte Stacks!", "Vollgas ohne Bremsen.", "Mutiger Zug."],
+    },
+    raiseQuips: {
+      en: ["Small bets bore me—raise!", "To the moon with this pot!"],
+      fr: ["Les petites mises m'ennuient, relance !", "On fait exploser le pot !"],
+      de: ["Kleine Einsätze langweilen mich!", "Ab in die Stratosphäre!"],
+    },
   },
   {
     name: "Ace",
@@ -137,7 +206,18 @@ const OFFLINE_PERSONAS: OfflinePersona[] = [
     style: "composed balanced pro",
     aggression: 0.65,
     tightness: 0.6,
-    quips: ["Clean line.", "Keep me honest.", "Good game so far."],
+    bluffFreq: 0.18,
+    trapFreq: 0.14,
+    quips: {
+      en: ["Clean line.", "Keep me honest.", "Good game so far."],
+      fr: ["Ligne propre.", "Reste honnête.", "Belle partie jusqu'ici."],
+      de: ["Saubere Linie.", "Bleib ehrlich.", "Starkes Spiel bisher."],
+    },
+    raiseQuips: {
+      en: ["Respectable pot—let's build it.", "Putting you to the test."],
+      fr: ["Joli pot, faisons-le grandir.", "Je te mets à l'épreuve."],
+      de: ["Ordentlicher Pot—bauen wir ihn aus.", "Ich stelle dich auf die Probe."],
+    },
   },
 ];
 
@@ -278,8 +358,31 @@ function estimateStrength(hole: Card[], board: Card[]): { strength: number; labe
   const all = [...hole, ...board];
   if (all.length >= 5) {
     const ev = evaluateBest(all);
-    const bases = [0.22, 0.48, 0.66, 0.78, 0.82, 0.88, 0.93, 0.96, 0.99, 1.0];
-    return { strength: bases[ev.category] ?? 0.3, label: ev.name };
+    const bases = [0.2, 0.44, 0.66, 0.78, 0.83, 0.88, 0.93, 0.97, 0.99, 1.0];
+    let score = bases[ev.category] ?? 0.3;
+    if (ev.category === 1 && board.length >= 3) {
+      const pairRank = ev.tuple[1] ?? 2;
+      const topBoard = Math.max(...board.map((c) => c.rank));
+      if (pairRank >= topBoard) score += 0.1;
+      else if (pairRank <= Math.min(...board.map((c) => c.rank))) score -= 0.06;
+    }
+    if (board.length < 5 && ev.category < 4) {
+      const suitMap = new Map<Suit, number>();
+      for (const c of all) suitMap.set(c.suit, (suitMap.get(c.suit) ?? 0) + 1);
+      if (Array.from(suitMap.values()).some((cnt) => cnt === 4)) {
+        score = Math.min(0.79, score + 0.15);
+      }
+      const uniqRanks = Array.from(new Set(all.map((c) => c.rank))).sort((a, b) => a - b);
+      for (let i = 0; i <= uniqRanks.length - 4; i++) {
+        const w0 = uniqRanks[i]!;
+        const w3 = uniqRanks[i + 3]!;
+        if (w3 - w0 === 3 && w0 > 2 && w3 < 14) {
+          score = Math.min(0.78, score + 0.13);
+          break;
+        }
+      }
+    }
+    return { strength: Math.min(1.0, Math.max(0.08, score)), label: ev.name };
   }
   const [c1, c2] = [...hole].sort((a, b) => b.rank - a.rank) as [Card, Card];
   if (c1.rank === c2.rank) {
@@ -363,6 +466,7 @@ export class OfflinePokerEngine {
   private seenBusIds = new Set<string>();
   private stopped = false;
   private language: Language = "en";
+  private lastChatBotIdx = 0;
 
   constructor(
     private readonly roomId: string,
@@ -487,10 +591,25 @@ export class OfflinePokerEngine {
 
     const bots = this.seats.filter((s): s is InternalSeat => Boolean(s && s.isBot));
     if (bots.length > 0) {
-      const mentioned = bots.find((b) => clean.toLowerCase().includes(b.name.toLowerCase()));
-      if (mentioned || Math.random() < 0.45) {
-        const chosen = mentioned ?? bots[Math.floor(Math.random() * bots.length)]!;
-        void this.replyBotChat(chosen, clean, Boolean(mentioned));
+      const mentioned = bots.filter((b) => clean.toLowerCase().includes(b.name.toLowerCase()));
+      if (mentioned.length > 0) {
+        mentioned.slice(0, 2).forEach((bot, idx) => {
+          window.setTimeout(() => {
+            if (!this.stopped) void this.replyBotChat(bot, clean, true);
+          }, idx * 700);
+        });
+      } else {
+        const firstIdx = this.lastChatBotIdx % bots.length;
+        this.lastChatBotIdx += 1;
+        const primary = bots[firstIdx]!;
+        void this.replyBotChat(primary, clean, false);
+
+        if (bots.length >= 2 && Math.random() < 0.45) {
+          const second = bots[(firstIdx + 1) % bots.length]!;
+          window.setTimeout(() => {
+            if (!this.stopped) void this.replyBotChat(second, clean, false);
+          }, 950);
+        }
       }
     }
   }
@@ -510,16 +629,16 @@ export class OfflinePokerEngine {
         content: `${m.sender}: ${m.text}`,
       }));
 
+    const persona = chosen.persona ?? OFFLINE_PERSONAS[0]!;
     let replyText = "";
     if (COOP.isInIframe()) {
-      const persona = chosen.persona ?? OFFLINE_PERSONAS[0]!;
       const res = await COOP.ai.chat({
         model: "0.6B",
-        system_prompt: `You are ${chosen.name}, a ${persona.style} at a friendly poker table. Reply with ONE short natural sentence (max 18 words) in ${this.language.toUpperCase()}. Never reveal your cards.`,
+        system_prompt: `You are ${chosen.name}, a ${persona.style} at a friendly poker table. Reply with ONE short natural sentence (max 18 words) in ${this.language.toUpperCase()}. Keep your own distinct voice. Never reveal your cards.`,
         prompt_prefix: `[Poker Arena | ${this.phase} | Pot $${this.totalPot()} | Board: ${this.community.map(cardCode).join(" ") || "None"}] `,
         prompt: addressed
           ? `Player said to you: "${triggerText}". Reply in character.`
-          : `Player said: "${triggerText}". Chime in naturally.`,
+          : `Player said: "${triggerText}". React in your unique style.`,
         history,
         restrictions: {
           language: this.language,
@@ -534,13 +653,15 @@ export class OfflinePokerEngine {
         replyText = res.reply.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
         this.listeners.onAiStatus?.("coop_ai", res.backend);
       }
+    } else {
+      await new Promise<void>((r) => window.setTimeout(r, 380));
     }
 
     if (this.stopped) return;
     this.listeners.onTyping(null);
     if (!replyText) {
-      const quips = chosen.persona?.quips ?? ["Nice table!"];
-      replyText = quips[Math.floor(Math.random() * quips.length)]!;
+      const langQuips = persona.quips[this.language] ?? persona.quips.en;
+      replyText = langQuips[Math.floor(Math.random() * langQuips.length)]!;
     }
     this.pushChat({
       id: `botchat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -1009,10 +1130,103 @@ export class OfflinePokerEngine {
     const seq = this.turnSeq;
     this.thinkingBotId = seat.playerId;
     this.emitState();
+    const delayMs = 650 + Math.floor(Math.random() * 550);
     this.botTimer = window.setTimeout(() => {
       if (this.stopped || this.turnSeq !== seq) return;
       void this.executeBotTurn(seat, seq);
-    }, 450);
+    }, delayMs);
+  }
+
+  private computeSmartBotDecision(
+    seat: InternalSeat,
+    legal: LegalActions,
+    persona: OfflinePersona,
+    diff: Difficulty
+  ): { act: ActionType; amt?: number; strength: number; label: string } {
+    const { strength, label } = estimateStrength(seat.holeCards, this.community);
+    const pot = Math.max(1, legal.pot_size);
+    const potOdds = legal.call_amount > 0 ? legal.call_amount / (pot + legal.call_amount) : 0;
+
+    let act: ActionType = "check";
+    let amt: number | undefined;
+
+    if (diff === "easy") {
+      // Easy: loose passive, calls wide, rarely bluffs or sizes optimally
+      const eff = Math.max(0.05, Math.min(0.99, strength + (Math.random() * 2 - 1) * 0.2));
+      if (legal.can_check) {
+        if (eff > 0.8 && legal.can_raise && Math.random() < 0.45) {
+          act = "raise";
+          amt = legal.min_raise_to;
+        } else {
+          act = "check";
+        }
+      } else if (eff > 0.86 && legal.can_raise && Math.random() < 0.35) {
+        act = "raise";
+        amt = legal.min_raise_to;
+      } else if (eff >= 0.24 || legal.call_amount <= this.bigBlind * 2) {
+        act = "call";
+      } else {
+        act = "fold";
+      }
+      return { act, amt, strength, label };
+    }
+
+    if (diff === "hard") {
+      // Hard: disciplined pot-odds, position, slow-play traps, proportional value bets & semi-bluffs
+      const jitter = (Math.random() * 2 - 1) * 0.04;
+      const eff = Math.max(0.05, Math.min(0.99, strength + jitter + (persona.aggression - 0.55) * 0.05));
+      const inPosition = this.dealerSeat === seat.seatIndex;
+      const posBonus = inPosition ? 0.04 : 0;
+
+      if (legal.can_check) {
+        const shouldTrap = eff >= 0.86 && Math.random() < persona.trapFreq;
+        const shouldValueBet = eff + posBonus >= 0.66 - persona.aggression * 0.1;
+        const shouldBluff = eff < 0.34 && Math.random() < persona.bluffFreq * (inPosition ? 0.85 : 0.45);
+        if (!shouldTrap && (shouldValueBet || shouldBluff) && legal.can_raise) {
+          act = "raise";
+          const factor = eff >= 0.85 ? 0.78 : shouldBluff ? 0.55 : 0.62;
+          const desired = legal.current_bet + Math.max(this.bigBlind, Math.round(pot * factor));
+          amt = Math.max(legal.min_raise_to, Math.min(legal.max_raise_to, desired));
+        } else {
+          act = "check";
+        }
+      } else {
+        const requiredEq = Math.min(0.84, potOdds + 0.07 + persona.tightness * 0.08);
+        if (eff >= 0.82 && legal.can_raise && Math.random() < 0.82) {
+          act = "raise";
+          const desired = legal.current_bet + Math.max(legal.min_raise_to - legal.current_bet, Math.round(pot * 0.75));
+          amt = Math.max(legal.min_raise_to, Math.min(legal.max_raise_to, desired));
+        } else if (eff + posBonus >= requiredEq) {
+          act = "call";
+        } else if (legal.can_raise && eff >= 0.44 && eff <= 0.58 && Math.random() < persona.bluffFreq * 0.35 && seat.chips > legal.call_amount * 3) {
+          act = "raise";
+          amt = legal.min_raise_to;
+        } else {
+          act = "fold";
+        }
+      }
+      return { act, amt, strength, label };
+    }
+
+    // Medium: balanced ABC poker
+    const eff = Math.max(0.05, Math.min(0.99, strength + (Math.random() * 2 - 1) * 0.09));
+    if (legal.can_check) {
+      if ((eff >= 0.69 - persona.aggression * 0.1 || Math.random() < persona.bluffFreq * 0.4) && legal.can_raise) {
+        act = "raise";
+        const desired = legal.current_bet + Math.max(this.bigBlind, Math.round(pot * 0.55));
+        amt = Math.max(legal.min_raise_to, Math.min(legal.max_raise_to, desired));
+      } else {
+        act = "check";
+      }
+    } else if (eff >= 0.78 && legal.can_raise && Math.random() < 0.6) {
+      act = "raise";
+      amt = Math.min(legal.max_raise_to, legal.min_raise_to + Math.round(pot * 0.5));
+    } else if (eff >= Math.max(0.28, potOdds + 0.12) || legal.call_amount <= this.bigBlind) {
+      act = "call";
+    } else {
+      act = "fold";
+    }
+    return { act, amt, strength, label };
   }
 
   private async executeBotTurn(seat: InternalSeat, expectedSeq: number): Promise<void> {
@@ -1023,30 +1237,11 @@ export class OfflinePokerEngine {
     }
 
     const persona = seat.persona ?? OFFLINE_PERSONAS[0]!;
-    const { strength, label } = estimateStrength(seat.holeCards, this.community);
     const diff: Difficulty = this.settings.bot_difficulty;
-    const noise = diff === "easy" ? 0.18 : diff === "hard" ? 0.05 : 0.1;
-    const eff = Math.max(0.05, Math.min(0.99, strength + (Math.random() * 2 - 1) * noise));
+    const baseline = this.computeSmartBotDecision(seat, legal, persona, diff);
+    let { act, amt } = baseline;
+    const { strength, label } = baseline;
     const pot = Math.max(1, legal.pot_size);
-    const potOdds = legal.call_amount / (pot + legal.call_amount);
-
-    let act: ActionType = "check";
-    let amt: number | undefined;
-    if (legal.can_check) {
-      if (eff > 0.72 - persona.aggression * 0.12 && legal.can_raise) {
-        act = "raise";
-        amt = Math.min(legal.max_raise_to, Math.max(legal.min_raise_to, Math.round(pot * 0.6)));
-      } else {
-        act = "check";
-      }
-    } else if (eff > 0.78 && legal.can_raise && Math.random() < 0.55) {
-      act = "raise";
-      amt = Math.min(legal.max_raise_to, legal.min_raise_to + Math.round(pot * 0.5));
-    } else if (eff >= Math.max(0.28, potOdds + 0.12) || legal.call_amount <= 20) {
-      act = "call";
-    } else {
-      act = "fold";
-    }
 
     let botChat = "";
     if (COOP.isInIframe()) {
@@ -1067,9 +1262,16 @@ export class OfflinePokerEngine {
           content: `${m.sender}: ${m.text}`,
         }));
 
+      const diffHint =
+        diff === "easy"
+          ? "Play loosely for fun, call wide, and rarely bluff."
+          : diff === "hard"
+            ? "Play sharp, disciplined, high-skill No-Limit Hold'em exploiting pot odds and fold equity."
+            : "Play balanced solid Texas Hold'em respecting pot odds.";
+
       const res = await COOP.ai.chat({
         model: "0.6B",
-        system_prompt: `You are ${persona.name}, a ${persona.style} playing No-Limit Texas Hold'em (${diff} difficulty). Reply ONLY with valid JSON: {"action":"fold|check|call|raise|all_in","amount":<int or null>,"chat":"<short witty line in ${this.language.toUpperCase()} or empty>"}.`,
+        system_prompt: `You are ${persona.name}, a ${persona.style} playing No-Limit Texas Hold'em. ${diffHint} Reply ONLY with valid JSON: {"action":"fold|check|call|raise|all_in","amount":<int or null>,"chat":"<short witty line in ${this.language.toUpperCase()} or empty>"}.`,
         prompt_prefix: `[Poker Arena | Street: ${this.phase} | Pot: $${pot}] `,
         prompt: `Hole: ${holeCodes.join(" ")} | Board: ${this.community.map(cardCode).join(" ") || "None"} | Hand: ${label} (${Math.round(strength * 100)}/100) | Stack: ${seat.chips} | ToCall: ${legal.call_amount} | Allowed: ${allowedParts.join(", ")} | Suggested: ${act}${amt !== undefined ? ` ${amt}` : ""}`,
         history: chatHist,
@@ -1107,10 +1309,26 @@ export class OfflinePokerEngine {
               botChat = parsed.chat.trim().slice(0, 120);
             }
           } catch {
-            // Keep heuristic decision if malformed JSON
+            // Keep baseline decision if malformed JSON
           }
         }
       }
+    }
+
+    // Hard difficulty blunder guard: never fold monsters or call huge bets with air
+    if (diff === "hard") {
+      if (act === "fold" && strength >= 0.84) {
+        act = legal.can_raise ? "raise" : "call";
+        amt = legal.can_raise ? legal.min_raise_to : undefined;
+      } else if (act === "call" && strength < 0.22 && legal.call_amount > pot * 0.35 && legal.can_fold) {
+        act = "fold";
+        amt = undefined;
+      }
+    }
+
+    if (!botChat && (act === "raise" || act === "all_in") && Math.random() < 0.22) {
+      const rQuips = persona.raiseQuips[this.language] ?? persona.raiseQuips.en;
+      botChat = rQuips[Math.floor(Math.random() * rQuips.length)]!;
     }
 
     if (this.stopped || this.turnSeq !== expectedSeq) return;

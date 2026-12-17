@@ -96,10 +96,19 @@ function main(): void {
       return;
     }
     const res = await COOP.lobby.list();
-    if (res.ok && Array.isArray(res.lobbies)) {
-      ui.setLobbyList(res.lobbies, roomId, true);
+    ui.setLobbyList(res.ok && Array.isArray(res.lobbies) ? res.lobbies : [], roomId, true);
+  };
+
+  const switchRoom = async (nextRoom: string): Promise<void> => {
+    const prevRoom = roomId;
+    roomId = nextRoom;
+    ui.setRoomName(roomId);
+    if (hostClient) {
+      closeStream?.();
+      await hostClient.leaveRoom(prevRoom, playerId).catch(() => {});
+      await connectHostOrFallback();
     } else {
-      ui.setLobbyList([], roomId, true);
+      startCoopOrFallbackEngine();
     }
   };
 
@@ -233,30 +242,6 @@ function main(): void {
         ui.updateHealth(null, true);
       },
     });
-  };
-
-  const switchRoom = async (nextRoom: string): Promise<void> => {
-    const prevRoom = roomId;
-    roomId = nextRoom;
-    ui.setRoomName(roomId);
-    if (hostClient) {
-      closeStream?.();
-      await hostClient.leaveRoom(prevRoom, playerId).catch(() => {});
-      const joined = await hostClient.joinRoom(roomId, {
-        player_id: playerId,
-        name: playerName,
-        avatar: playerAvatar,
-        settings: currentSettings,
-      });
-      playerId = joined.player_id;
-      currentState = joined.state;
-      chatMessages = joined.chat;
-      currentSettings = joined.settings;
-      ui.render(joined.state, joined.chat, playerId, null);
-      subscribeHost(hostClient, roomId);
-    } else {
-      startCoopOrFallbackEngine();
-    }
   };
 
   const startCoopOrFallbackEngine = (): void => {

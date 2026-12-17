@@ -1,5 +1,7 @@
 import { soundEngine } from "./audio";
+import { COOP } from "./coop";
 import { t, translatePhase, translateShip } from "./i18n";
+import { renderShipSvg } from "./ships";
 import type {
   BotSettings,
   ChatMessage,
@@ -228,6 +230,7 @@ export class BattleshipUI {
       <header class="topbar">
         <div class="brand-group">
           <span class="brand-title">${escapeHtml(t(this.lang, "title"))}</span>
+          <span class="pill" id="player-pill">${escapeHtml(COOP.getPlayerName())}</span>
           <span class="pill" id="room-pill"></span>
           <span class="pill" id="ai-pill"><span class="pill-dot"></span><span id="ai-pill-text"></span></span>
         </div>
@@ -448,6 +451,33 @@ export class BattleshipUI {
     return { cells: out, valid };
   }
 
+  private renderShipOverlay(player: PlayerBoardView | undefined, ghost?: { row: number; col: number; shipId: ShipId; orientation: Orientation; valid: boolean }): string {
+    const slots: string[] = [];
+    if (player) {
+      for (const ship of player.ships) {
+        if (ship.row === null || ship.col === null || ship.orientation === null) continue;
+        const w = ship.orientation === "H" ? ship.length : 1;
+        const h = ship.orientation === "V" ? ship.length : 1;
+        slots.push(
+          `<div class="ship-sprite-slot" style="grid-column:${ship.col + 2} / span ${w};grid-row:${ship.row + 2} / span ${h};">${renderShipSvg(ship.ship_id, ship.orientation, { sunk: ship.sunk })}</div>`
+        );
+      }
+    }
+    if (ghost) {
+      const len = SHIP_LENGTHS[ghost.shipId];
+      const maxRow = ghost.orientation === "V" ? BOARD_SIZE - len : BOARD_SIZE - 1;
+      const maxCol = ghost.orientation === "H" ? BOARD_SIZE - len : BOARD_SIZE - 1;
+      if (ghost.row >= 0 && ghost.col >= 0 && ghost.row <= maxRow && ghost.col <= maxCol) {
+        const w = ghost.orientation === "H" ? len : 1;
+        const h = ghost.orientation === "V" ? len : 1;
+        slots.push(
+          `<div class="ship-sprite-slot" style="grid-column:${ghost.col + 2} / span ${w};grid-row:${ghost.row + 2} / span ${h};">${renderShipSvg(ghost.shipId, ghost.orientation, { ghost: ghost.valid ? "ok" : "bad" })}</div>`
+        );
+      }
+    }
+    return `<div class="ship-overlay-layer">${slots.join("")}</div>`;
+  }
+
   private renderOwnBoard(): void {
     const container = this.root.querySelector("#own-board-card");
     if (!container) return;
@@ -482,6 +512,17 @@ export class BattleshipUI {
       }
     }
 
+    const ghostSpec =
+      interactive && this.hoverCell
+        ? {
+            row: this.hoverCell[0],
+            col: this.hoverCell[1],
+            shipId: this.selectedShip,
+            orientation: this.orientation,
+            valid: preview.valid,
+          }
+        : undefined;
+
     const meta = me
       ? `${me.name} • ${t(this.lang, "shipsLeft", { count: me.ships_remaining })}`
       : t(this.lang, "connecting");
@@ -491,7 +532,10 @@ export class BattleshipUI {
         <div class="board-title">${escapeHtml(t(this.lang, "yourFleetTitle"))}</div>
         <div class="board-meta">${escapeHtml(meta)}</div>
       </div>
-      <div class="grid-wrapper" id="own-grid">${gridHtml}</div>
+      <div class="grid-stage">
+        <div class="grid-wrapper" id="own-grid">${gridHtml}</div>
+        ${this.renderShipOverlay(me, ghostSpec)}
+      </div>
       <div class="fleet-strip">${this.renderFleetChips(me)}</div>
     `;
 
@@ -563,7 +607,10 @@ export class BattleshipUI {
         <div class="board-title">${escapeHtml(t(this.lang, "enemyRadarTitle"))}</div>
         <div class="board-meta">${escapeHtml(meta)}</div>
       </div>
-      <div class="grid-wrapper" id="enemy-grid">${gridHtml}</div>
+      <div class="grid-stage">
+        <div class="grid-wrapper" id="enemy-grid">${gridHtml}</div>
+        ${this.renderShipOverlay(opp)}
+      </div>
       <div class="fleet-strip">${this.renderFleetChips(opp)}</div>
     `;
 
@@ -582,10 +629,8 @@ export class BattleshipUI {
   private renderFleetChips(player: PlayerBoardView | undefined): string {
     return SHIP_ORDER.map((sid) => {
       const ship = player?.ships.find((s) => s.ship_id === sid);
-      const len = SHIP_LENGTHS[sid];
       const sunk = Boolean(ship?.sunk);
-      const pips = Array.from({ length: len }, () => `<span class="ship-pip"></span>`).join("");
-      return `<span class="ship-chip ${sunk ? "sunk" : ""}">${escapeHtml(translateShip(this.lang, sid))}<span class="ship-pips">${pips}</span></span>`;
+      return `<span class="ship-chip ${sunk ? "sunk" : ""}">${renderShipSvg(sid, "H", { sunk, mini: true })}${escapeHtml(translateShip(this.lang, sid))}</span>`;
     }).join("");
   }
 
@@ -598,7 +643,7 @@ export class BattleshipUI {
       const shipButtons = SHIP_ORDER.map((sid) => {
         const placed = Boolean(me.ships.find((s) => s.ship_id === sid && s.cells.length > 0));
         const selected = this.selectedShip === sid;
-        return `<button type="button" class="btn-ship ${selected ? "selected" : ""} ${placed ? "placed" : ""}" data-ship="${sid}">${escapeHtml(translateShip(this.lang, sid))} (${SHIP_LENGTHS[sid]})</button>`;
+        return `<button type="button" class="btn-ship ${selected ? "selected" : ""} ${placed ? "placed" : ""}" data-ship="${sid}">${renderShipSvg(sid, "H", { mini: true })}<span>${escapeHtml(translateShip(this.lang, sid))} (${SHIP_LENGTHS[sid]})</span></button>`;
       }).join("");
 
       dock.innerHTML = `

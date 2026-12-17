@@ -2,7 +2,7 @@
   "id": "poker_arena",
   "title": "Poker Arena",
   "description": "No-Limit Texas Hold'em multiplayer poker with EN/FR/DE localization, light/dark theme sync, CO-OP lobbies, encrypted saves, live chat, and 0.6B local AI bots.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "entry": "game/index.html",
   "max_players_per_server": 8,
   "creator": "CO-OP",

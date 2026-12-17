@@ -4,6 +4,7 @@ import type {
   ActionType,
   BotSettings,
   ChatMessage,
+  CoopLobbyInfo,
   CoopPlayerStats,
   CoopTheme,
   Difficulty,
@@ -19,6 +20,11 @@ export interface UIHandlers {
   onRebuy: () => void;
   onSendChat: (text: string) => void;
   onUpdateSettings: (patch: Partial<BotSettings>) => void;
+  onListLobbies: () => void;
+  onCreateLobby: (name: string) => void;
+  onJoinLobby: (lobbyId: string) => void;
+  onRenameLobby: (lobbyId: string, name: string) => void;
+  onLeaveLobby: (lobbyId: string) => void;
   onLeave: () => void;
 }
 
@@ -77,9 +83,12 @@ export class PokerUI {
 
   private language: Language = "en";
   private playerName = "Player";
-  private activeLobbyId = "COOP-MAIN";
   private activeTab: "chat" | "log" = "chat";
   private settingsOpen = false;
+  private lobbiesOpen = false;
+  private lobbiesList: CoopLobbyInfo[] = [];
+  private lobbiesSupported = false;
+  private activeLobby = "COOP-MAIN";
   private raiseValue = 40;
   private lastHandKey = "";
   private lastPhase = "";
@@ -94,6 +103,8 @@ export class PokerUI {
   private playerPillEl!: HTMLElement;
   private lobbyPillEl!: HTMLElement;
   private settingsPopoverEl!: HTMLElement;
+  private lobbyPopoverEl!: HTMLElement;
+  private lobbiesBtnEl!: HTMLButtonElement;
   private soundBtnEl!: HTMLButtonElement;
   private settingsBtnEl!: HTMLButtonElement;
   private leaveBtnEl!: HTMLButtonElement;
@@ -141,6 +152,7 @@ export class PokerUI {
         <div class="topbar-controls">
           <span id="player-pill" class="pill pill-accent" title="CO-OP Profile">👤 Player</span>
           <span id="lobby-pill" class="pill">COOP-MAIN</span>
+          <button id="btn-lobbies" type="button" class="btn-top">Lobbies</button>
           <button id="btn-sound" type="button" class="btn-top">SFX: On</button>
           <button id="btn-settings" type="button" class="btn-top gold">Table &amp; Bots</button>
           <button id="btn-leave" type="button" class="btn-top danger">Leave</button>
@@ -202,6 +214,8 @@ export class PokerUI {
           <button id="btn-close-settings" type="button" class="btn-top">Close</button>
         </div>
       </div>
+
+      <div id="lobby-popover" class="lobby-popover hidden"></div>
     `;
 
     this.tableArenaEl = this.root.querySelector("#table-arena") as HTMLElement;
@@ -213,6 +227,8 @@ export class PokerUI {
     this.playerPillEl = this.root.querySelector("#player-pill") as HTMLElement;
     this.lobbyPillEl = this.root.querySelector("#lobby-pill") as HTMLElement;
     this.settingsPopoverEl = this.root.querySelector("#settings-popover") as HTMLElement;
+    this.lobbyPopoverEl = this.root.querySelector("#lobby-popover") as HTMLElement;
+    this.lobbiesBtnEl = this.root.querySelector("#btn-lobbies") as HTMLButtonElement;
     this.soundBtnEl = this.root.querySelector("#btn-sound") as HTMLButtonElement;
     this.settingsBtnEl = this.root.querySelector("#btn-settings") as HTMLButtonElement;
     this.leaveBtnEl = this.root.querySelector("#btn-leave") as HTMLButtonElement;
@@ -229,7 +245,23 @@ export class PokerUI {
 
     this.settingsBtnEl.addEventListener("click", () => {
       this.settingsOpen = !this.settingsOpen;
+      if (this.settingsOpen) {
+        this.lobbiesOpen = false;
+        this.lobbyPopoverEl.classList.add("hidden");
+      }
       this.settingsPopoverEl.classList.toggle("hidden", !this.settingsOpen);
+    });
+
+    this.lobbiesBtnEl.addEventListener("click", () => {
+      this.lobbiesOpen = !this.lobbiesOpen;
+      if (this.lobbiesOpen) {
+        this.settingsOpen = false;
+        this.settingsPopoverEl.classList.add("hidden");
+        this.handlers.onListLobbies();
+        this.renderLobbies();
+      } else {
+        this.lobbyPopoverEl.classList.add("hidden");
+      }
     });
 
     (this.root.querySelector("#btn-close-settings") as HTMLButtonElement).addEventListener("click", () => {
@@ -369,6 +401,7 @@ export class PokerUI {
     const L = this.language;
     (this.root.querySelector("#brand-title") as HTMLElement).textContent = `♠ ${t(L, "title")}`;
     this.settingsBtnEl.textContent = t(L, "settingsBtn");
+    this.lobbiesBtnEl.textContent = t(L, "lobbiesBtn");
     this.soundBtnEl.textContent = this.sound.isMuted() ? t(L, "sfxOff") : t(L, "sfxOn");
     this.leaveBtnEl.textContent = t(L, "leaveBtn");
     this.tabChatBtnEl.textContent = t(L, "tabChat");
@@ -403,7 +436,103 @@ export class PokerUI {
   }
 
   setRoomName(lobbyId: string): void {
+    this.activeLobby = lobbyId;
     this.lobbyPillEl.textContent = lobbyId;
+    if (this.lobbiesOpen) this.renderLobbies();
+  }
+
+  setLobbyList(lobbies: CoopLobbyInfo[], activeLobby: string, supported: boolean): void {
+    this.lobbiesList = lobbies;
+    this.activeLobby = activeLobby;
+    this.lobbiesSupported = supported;
+    if (this.lobbiesOpen) this.renderLobbies();
+  }
+
+  private renderLobbies(): void {
+    this.lobbyPopoverEl.classList.toggle("hidden", !this.lobbiesOpen);
+    if (!this.lobbiesOpen) return;
+    const L = this.language;
+    const listHtml = !this.lobbiesSupported
+      ? `<div class="lobby-meta">${escapeHtml(t(L, "lobbyUnavailable"))}</div>`
+      : this.lobbiesList.length === 0
+      ? `<div class="lobby-meta">${escapeHtml(t(L, "noLobbies"))}</div>`
+      : this.lobbiesList
+          .map((l) => {
+            const active = l.id === this.activeLobby;
+            return `
+              <div class="lobby-row">
+                <div>
+                  <div><strong>${escapeHtml(l.name)}</strong>${active ? `<span class="lobby-badge">${escapeHtml(t(L, "activeBadge"))}</span>` : ""}</div>
+                  <div class="lobby-meta">${escapeHtml(t(L, "lobbyMembersCount", { players: l.players, max: l.max, host: l.host }))}</div>
+                </div>
+                <div>
+                  ${active
+                    ? `<button type="button" class="btn-top danger" data-leave="${escapeHtml(l.id)}">${escapeHtml(t(L, "leaveLobbyBtn"))}</button>`
+                    : `<button type="button" class="btn-top" data-join="${escapeHtml(l.id)}">${escapeHtml(t(L, "joinBtn"))}</button>`}
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+
+    this.lobbyPopoverEl.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-weight:700;color:var(--gold-soft);font-size:13px;">${escapeHtml(t(L, "lobbiesTitle"))}</span>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btn-lobby-refresh" class="btn-top">${escapeHtml(t(L, "refreshBtn"))}</button>
+          <button type="button" id="btn-close-lobbies" class="btn-top">${escapeHtml(t(L, "closeBtn"))}</button>
+        </div>
+      </div>
+      ${this.lobbiesSupported ? `
+        <form id="lobby-create-form" class="chat-input-row">
+          <input id="lobby-create-input" class="chat-input" type="text" maxlength="32" placeholder="${escapeHtml(t(L, "lobbyNamePlaceholder"))}" />
+          <button type="submit" class="btn-top gold">${escapeHtml(t(L, "createLobbyBtn"))}</button>
+        </form>
+        <form id="lobby-rename-form" class="chat-input-row">
+          <input id="lobby-rename-input" class="chat-input" type="text" maxlength="32" placeholder="${escapeHtml(t(L, "renamePlaceholder"))}" />
+          <button type="submit" class="btn-top">${escapeHtml(t(L, "renameBtn"))}</button>
+        </form>
+      ` : ""}
+      <div class="lobby-list">${listHtml}</div>
+    `;
+
+    this.lobbyPopoverEl.querySelector("#btn-close-lobbies")?.addEventListener("click", () => {
+      this.lobbiesOpen = false;
+      this.lobbyPopoverEl.classList.add("hidden");
+    });
+    this.lobbyPopoverEl.querySelector("#btn-lobby-refresh")?.addEventListener("click", () => {
+      this.handlers.onListLobbies();
+    });
+    this.lobbyPopoverEl.querySelector("#lobby-create-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = this.lobbyPopoverEl.querySelector<HTMLInputElement>("#lobby-create-input");
+      const val = inp?.value.trim();
+      if (val) {
+        this.handlers.onCreateLobby(val);
+        if (inp) inp.value = "";
+      }
+    });
+    this.lobbyPopoverEl.querySelector("#lobby-rename-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = this.lobbyPopoverEl.querySelector<HTMLInputElement>("#lobby-rename-input");
+      const val = inp?.value.trim();
+      if (val) {
+        this.handlers.onRenameLobby(this.activeLobby, val);
+        if (inp) inp.value = "";
+      }
+    });
+    this.lobbyPopoverEl.querySelectorAll<HTMLButtonElement>("[data-join]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lid = btn.dataset.join;
+        if (lid) this.handlers.onJoinLobby(lid);
+      });
+    });
+    this.lobbyPopoverEl.querySelectorAll<HTMLButtonElement>("[data-leave]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lid = btn.dataset.leave;
+        if (lid) this.handlers.onLeaveLobby(lid);
+      });
+    });
   }
 
   setCoopAiActive(active: boolean): void {
@@ -441,6 +570,13 @@ export class PokerUI {
     } else {
       warn.style.display = "none";
     }
+  }
+
+  setTypingBot(botName: string | null): void {
+    this.latestTypingBot = botName;
+    this.typingBarEl.textContent = botName
+      ? t(this.language, "typingBot", { name: botName })
+      : "";
   }
 
   updateHealth(health: HealthResponse | null, offline: boolean): void {

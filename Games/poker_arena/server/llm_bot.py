@@ -271,48 +271,99 @@ def heuristic_decision(
 
     # Difficulty adjustments
     diff = ctx["difficulty"]
-    if diff == "easy":
-        effective = max(0.05, min(0.99, strength + r.uniform(-0.18, 0.18)))
-        bluff_chance = persona.bluff_freq * 0.65
-    elif diff == "hard":
-        # Tighter respect for pot odds + sharper value/bluff balance
-        effective = max(0.05, min(0.99, strength + r.uniform(-0.04, 0.06) + (persona.aggression - 0.5) * 0.05))
-        bluff_chance = persona.bluff_freq * 0.9
-    else:
-        effective = max(0.05, min(0.99, strength + r.uniform(-0.09, 0.09)))
-        bluff_chance = persona.bluff_freq * 0.75
-
-    tight_threshold = 0.25 + persona.tightness * 0.22
-    raise_threshold = 0.72 - persona.aggression * 0.12
-
     action: ActionType
     amount: int | None = None
 
-    if legal["can_check"]:
-        should_bet = effective >= raise_threshold or (r.random() < bluff_chance and legal["can_raise"])
-        if should_bet and legal["can_raise"]:
-            action = "raise"
-            target = legal["current_bet"] + max(
-                legal["min_raise_to"] - legal["current_bet"],
-                int(pot * r.uniform(0.45, 0.85)),
-            )
-            amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
-        else:
-            action = "check"
-    else:
-        # Facing a bet
-        required_strength = max(tight_threshold * 0.65, pot_odds + 0.14)
-        if effective >= raise_threshold + 0.08 and legal["can_raise"] and r.random() < (0.45 + persona.aggression * 0.35):
-            action = "raise"
-            target = legal["min_raise_to"] + int(pot * r.uniform(0.35, 0.75))
-            amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
-        elif effective >= required_strength or (call_amt <= max(20, pot * 0.15) and effective >= 0.26):
-            action = "call"
-        elif legal["can_raise"] and r.random() < bluff_chance * 0.35 and ctx["chips"] > call_amt * 3:
+    if diff == "easy":
+        # Loose-passive: calls wide, rarely bluffs or sizes optimally
+        effective = max(0.05, min(0.99, strength + r.uniform(-0.20, 0.20)))
+        if legal["can_check"]:
+            if effective >= 0.80 and legal["can_raise"] and r.random() < 0.45:
+                action = "raise"
+                amount = legal["min_raise_to"]
+            else:
+                action = "check"
+        elif effective >= 0.86 and legal["can_raise"] and r.random() < 0.35:
             action = "raise"
             amount = legal["min_raise_to"]
+        elif effective >= 0.24 or call_amt <= max(40, int(pot * 0.45)):
+            action = "call"
         else:
             action = "fold"
+    elif diff == "hard":
+        # Tight-sharp: strict pot odds, proportional value sizing, selective semi-bluffs
+        effective = max(
+            0.05,
+            min(0.99, strength + r.uniform(-0.04, 0.04) + (persona.aggression - 0.55) * 0.05),
+        )
+        bluff_chance = persona.bluff_freq * 0.55
+        if legal["can_check"]:
+            if effective >= 0.66 - persona.aggression * 0.10 and legal["can_raise"]:
+                action = "raise"
+                factor = 0.78 if effective >= 0.85 else 0.60
+                target = legal["current_bet"] + max(
+                    legal["min_raise_to"] - legal["current_bet"],
+                    int(pot * factor),
+                )
+                amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
+            elif effective < 0.34 and legal["can_raise"] and r.random() < bluff_chance:
+                action = "raise"
+                target = legal["current_bet"] + max(
+                    legal["min_raise_to"] - legal["current_bet"],
+                    int(pot * 0.55),
+                )
+                amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
+            else:
+                action = "check"
+        else:
+            required_strength = min(0.84, pot_odds + 0.08 + persona.tightness * 0.08)
+            if effective >= 0.82 and legal["can_raise"] and r.random() < 0.82:
+                action = "raise"
+                target = legal["min_raise_to"] + int(pot * 0.65)
+                amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
+            elif effective >= required_strength:
+                action = "call"
+            elif (
+                legal["can_raise"]
+                and 0.44 <= effective <= 0.58
+                and r.random() < bluff_chance * 0.35
+                and ctx["chips"] > call_amt * 3
+            ):
+                action = "raise"
+                amount = legal["min_raise_to"]
+            else:
+                action = "fold"
+    else:
+        # Medium: balanced ABC poker
+        effective = max(0.05, min(0.99, strength + r.uniform(-0.09, 0.09)))
+        bluff_chance = persona.bluff_freq * 0.65
+        tight_threshold = 0.25 + persona.tightness * 0.22
+        raise_threshold = 0.70 - persona.aggression * 0.10
+
+        if legal["can_check"]:
+            should_bet = effective >= raise_threshold or (r.random() < bluff_chance and legal["can_raise"])
+            if should_bet and legal["can_raise"]:
+                action = "raise"
+                target = legal["current_bet"] + max(
+                    legal["min_raise_to"] - legal["current_bet"],
+                    int(pot * r.uniform(0.45, 0.80)),
+                )
+                amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
+            else:
+                action = "check"
+        else:
+            required_strength = max(tight_threshold * 0.65, pot_odds + 0.14)
+            if effective >= raise_threshold + 0.08 and legal["can_raise"] and r.random() < (0.45 + persona.aggression * 0.35):
+                action = "raise"
+                target = legal["min_raise_to"] + int(pot * r.uniform(0.35, 0.75))
+                amount = max(legal["min_raise_to"], min(legal["max_raise_to"], target))
+            elif effective >= required_strength or (call_amt <= max(20, int(pot * 0.15)) and effective >= 0.26):
+                action = "call"
+            elif legal["can_raise"] and r.random() < bluff_chance * 0.35 and ctx["chips"] > call_amt * 3:
+                action = "raise"
+                amount = legal["min_raise_to"]
+            else:
+                action = "fold"
 
     chat = ""
     if (action == "raise" and r.random() < 0.22) or r.random() < 0.08:
@@ -501,6 +552,18 @@ class LocalLLMBotEngine:
             self.total_latency_ms += latency_ms
             parsed = strip_thinking_and_extract_json(raw)
             decision = sanitize_decision(parsed, legal, fallback, latency_ms=latency_ms)
+            if ctx["difficulty"] == "hard":
+                if decision["action"] == "fold" and ctx["hand_strength"] >= 0.84:
+                    decision["action"] = "raise" if legal["can_raise"] else "call"
+                    decision["amount"] = legal["min_raise_to"] if legal["can_raise"] else None
+                elif (
+                    decision["action"] == "call"
+                    and ctx["hand_strength"] < 0.22
+                    and legal["call_amount"] > max(1, ctx["pot"]) * 0.35
+                    and legal["can_fold"]
+                ):
+                    decision["action"] = "fold"
+                    decision["amount"] = None
             if decision["chat"]:
                 scrubbed = decision["chat"]
                 for code in ctx["hole_cards"]:

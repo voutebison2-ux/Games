@@ -15,6 +15,7 @@ from server.llm_bot import (
     BotDecisionContext,
     LocalLLMBotEngine,
     clean_bot_chat,
+    heuristic_decision,
     sanitize_decision,
     strip_thinking_and_extract_json,
 )
@@ -279,3 +280,64 @@ def test_real_0_6b_llm_decision_and_chat() -> None:
         addressed=True,
     )
     assert isinstance(reply, str) and len(reply) > 0
+
+
+def test_bot_difficulty_strategy_and_unique_personas() -> None:
+    import random
+
+    persona = BOT_PERSONAS[1]  # Professor
+    trash_facing_big_bet: BotDecisionContext = {
+        "persona": persona,
+        "phase": "river",
+        "hole_cards": ["7h", "2c"],
+        "community_cards": ["As", "Kd", "Qc", "Js", "9d"],
+        "hand_label": "High Card (Ace)",
+        "hand_strength": 0.16,
+        "pot": 100,
+        "chips": 600,
+        "street_bet": 0,
+        "legal": {
+            "can_fold": True,
+            "can_check": False,
+            "call_amount": 80,
+            "can_raise": True,
+            "min_raise_to": 160,
+            "max_raise_to": 600,
+            "current_bet": 80,
+            "pot_size": 100,
+        },
+        "opponents_summary": "Alice($600, bet $80)",
+        "recent_actions": ["Alice bets $80"],
+        "recent_chat": [],
+        "difficulty": "hard",
+        "language": "en",
+    }
+    rng = random.Random(42)
+    hard_trash_folds = sum(
+        1 for _ in range(20) if heuristic_decision(trash_facing_big_bet, rng)["action"] == "fold"
+    )
+    assert hard_trash_folds == 20
+
+    easy_trash = {**trash_facing_big_bet, "difficulty": "easy"}
+    easy_calls = sum(
+        1 for _ in range(20) if heuristic_decision(easy_trash, rng)["action"] == "call"  # type: ignore[arg-type]
+    )
+    assert easy_calls > 0
+
+    monster_ctx = {
+        **trash_facing_big_bet,
+        "hole_cards": ["As", "Ad"],
+        "hand_label": "Three of a Kind (Aces)",
+        "hand_strength": 0.91,
+        "difficulty": "hard",
+    }
+    hard_monster_raises = sum(
+        1 for _ in range(20) if heuristic_decision(monster_ctx, rng)["action"] == "raise"  # type: ignore[arg-type]
+    )
+    assert hard_monster_raises >= 14
+
+    # Distinct persona voices
+    names = [p.name for p in BOT_PERSONAS]
+    quips = [p.quips for p in BOT_PERSONAS]
+    assert len(names) == len(set(names)) == 7
+    assert len(quips) == len(set(quips)) == 7

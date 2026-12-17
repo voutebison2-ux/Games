@@ -1,0 +1,11 @@
+{
+  "id": "drift_arena",
+  "title": "Drift Arena",
+  "description": "Top-down 2D arcade racing & drifting with slip-angle physics, nitro boost, 3 circuits, AI rivals, EN/FR/DE localization, light/dark theme sync, CO-OP lobbies, encrypted stats, and 0.6B Race Engineer.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 6,
+  "creator": "CO-OP",
+  "tags": ["racing", "drifting", "arcade", "bots", "multiplayer"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

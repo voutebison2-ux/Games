@@ -1,0 +1,11 @@
+{
+  "id": "russian_roulette",
+  "title": "Russian Roulette",
+  "description": "Barrel-perspective multiplayer Russian Roulette with unlimited lobbies, host-controlled 25/50/75% ready thresholds, toggleable chamber avatars, EN/FR/DE localization, theme sync, CO-OP lobbies, and encrypted stats.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 999,
+  "creator": "CO-OP",
+  "tags": ["party", "roulette", "multiplayer", "bots", "arcade"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}
