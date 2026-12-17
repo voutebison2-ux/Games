@@ -23,7 +23,7 @@ import ai_service
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.05"
+APP_VERSION = "1.0.06"
 _APP_PROC = [None]
 _MUTEX_HANDLE = [None]
 
@@ -334,9 +334,14 @@ def _find_coop_hwnd() -> int:
         return 0
     user32 = ctypes.windll.user32
     found = [0]
+    my_pid = os.getpid()
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     def _enum_cb(hwnd, _lparam):
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == my_pid:
+            return True
         if not user32.IsWindowVisible(hwnd):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
@@ -394,7 +399,13 @@ def _hotkey_listener() -> None:
         down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
         ctrl = bool(user32.GetAsyncKeyState(0x11) & 0x8000)
         if down and not was_down:
-            _set_boss_hidden(not ctrl)
+            if ctrl:
+                _set_boss_hidden(False)
+            else:
+                coop_hwnd = _find_coop_hwnd()
+                fg_hwnd = user32.GetForegroundWindow()
+                if coop_hwnd and fg_hwnd and (fg_hwnd == coop_hwnd or user32.GetAncestor(fg_hwnd, 2) == coop_hwnd):
+                    _set_boss_hidden(True)
         was_down = down
 
 
