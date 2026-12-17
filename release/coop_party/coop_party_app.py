@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -23,7 +24,20 @@ import ai_service
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.06"
+APP_VERSION = "1.0.07"
+GAME_PORT = 54550
+SESSION_TOKEN = secrets.token_hex(24)
+SHUTDOWN_TOKEN = secrets.token_hex(24)
+ALLOWED_GAME_EXTENSIONS = {
+    ".html", ".htm", ".js", ".mjs", ".css", ".json",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico",
+    ".wav", ".mp3", ".ogg", ".woff", ".woff2", ".ttf", ".wasm",
+}
+MAX_GAME_FILES = 500
+MAX_GAME_FILE_BYTES = 15 * 1024 * 1024
+MAX_GAME_TOTAL_BYTES = 50 * 1024 * 1024
+MAX_API_BODY_BYTES = 64 * 1024
+MAX_ACCOUNT_BODY_BYTES = 4 * 1024 * 1024
 _APP_PROC = [None]
 _MUTEX_HANDLE = [None]
 
@@ -104,6 +118,7 @@ GAME_SETTINGS_FILE = DATA_DIR / "game_settings.json"
 HIGHSCORES_FILE = DATA_DIR / "highscores.json"
 ECONOMY_FILE = DATA_DIR / "economy.json"
 SERVERS_FILE = DATA_DIR / "servers.json"
+SHUTDOWN_TOKEN_FILE = DATA_DIR / ".shutdown_token"
 ALLOWED_LANGUAGES = ("en", "fr", "de")
 DEFAULT_SETTINGS = {"language": "en", "dark_mode": False, "window_mode": "windowed", "hide_taskbar": False, "tos_accepted": False, "tos_version": "", "hide_key": "F9", "max_downloaded_games": 5}
 ACTIVE_GAME_PLAYERS = {"poker": 0, "roulette": 0, "quickdraw": 0, "bombpass": 0, "snake": 0}
@@ -303,7 +318,54 @@ def _is_game_downloaded(folder: str) -> bool:
     if not folder:
         return False
     g_dir = DOWNLOADS_DIR / folder
-    return (g_dir / "game" / "index.html").exists() or (g_dir / "index.html").exists() or (g_dir / "run.bat").exists()
+    return (g_dir / "game" / "index.html").exists() or (g_dir / "index.html").exists()
+
+
+def _cleanup_blocked_files(root: Path) -> None:
+    if not root.exists():
+        return
+    for p in list(root.rglob("*")):
+        if p.is_file() and p.suffix.lower() not in ALLOWED_GAME_EXTENSIONS:
+            try:
+                p.unlink()
+            except Exception:
+                pass
+
+
+def _safe_extract_game_zip(zf, prefix: str, g_dir: Path) -> Tuple[int, List[str]]:
+    g_root = g_dir.resolve()
+    count = 0
+    total_bytes = 0
+    blocked: List[str] = []
+    for member in zf.infolist():
+        if member.is_dir() or not member.filename.startswith(prefix):
+            continue
+        rel = member.filename[len(prefix):].replace("\\", "/")
+        if not rel or rel.startswith("/") or ":" in rel:
+            blocked.append(member.filename)
+            continue
+        parts = [pt for pt in rel.split("/") if pt]
+        if any(pt in (".", "..") for pt in parts):
+            blocked.append(rel)
+            continue
+        ext = Path(rel).suffix.lower()
+        if ext not in ALLOWED_GAME_EXTENSIONS:
+            blocked.append(rel)
+            continue
+        if member.file_size > MAX_GAME_FILE_BYTES:
+            blocked.append(rel)
+            continue
+        count += 1
+        total_bytes += member.file_size
+        if count > MAX_GAME_FILES or total_bytes > MAX_GAME_TOTAL_BYTES:
+            raise ValueError("Game archive exceeds safety limits")
+        dest = (g_root / Path(*parts)).resolve()
+        if not dest.is_relative_to(g_root):
+            blocked.append(rel)
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(zf.read(member.filename))
+    return count, blocked
 
 GWL_EXSTYLE = -20
 WS_EX_APPWINDOW = 0x00040000
@@ -431,6 +493,105 @@ def _apply_window_mode(mode: Optional[str] = None, hide_taskbar: Optional[bool] 
         user32.ShowWindow(hwnd, SW_SHOW)
 
 
+_SANDBOX_SHIM = (
+    "<script>"
+    "(function(){"
+    "var p=new URLSearchParams(location.search).get('player')||'Player';"
+    "function lock(){document.querySelectorAll('input').forEach(function(i){"
+    "var ph=(i.placeholder||'').toLowerCase();"
+    "if(ph.indexOf('name')>=0||ph.indexOf('nick')>=0||ph.indexOf('pseudo')>=0){"
+    "i.value=p;i.readOnly=true;i.dispatchEvent(new Event('input',{bubbles:true}));}});}"
+    "document.addEventListener('DOMContentLoaded',lock);setTimeout(lock,250);"
+    "window.addEventListener('keydown',function(e){"
+    "if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();"
+    "window.parent.postMessage({type:'coop_key',key:e.key,down:true},'http://127.0.0.1:54549');}});"
+    "window.addEventListener('keyup',function(e){"
+    "if(e.key==='Tab'){e.preventDefault();"
+    "window.parent.postMessage({type:'coop_key',key:e.key,down:false},'http://127.0.0.1:54549');}});"
+    "})();"
+    "</script>"
+)
+
+
+class GameSandboxHandler(http.server.SimpleHTTPRequestHandler):
+    """Isolated read-only static origin (127.0.0.1:54550) for sandboxed HTML5 games."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(DOWNLOADS_DIR), **kwargs)
+
+    def log_message(self, format, *args):
+        pass
+
+    def end_headers(self):
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self' 'unsafe-inline' blob: data:; connect-src 'none'; "
+            "frame-ancestors http://127.0.0.1:54549; object-src 'none'; base-uri 'self'; form-action 'none';",
+        )
+        self.send_header(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), "
+            "usb=(), serial=(), hid=(), bluetooth=(), payment=()",
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def _reject(self, code: int, msg: str) -> None:
+        self.send_error(code, msg)
+
+    def _resolve_safe_path(self) -> Optional[Path]:
+        raw_path = urllib.parse.urlparse(self.path).path
+        rel = urllib.parse.unquote(raw_path).lstrip("/")
+        if ".." in rel.split("/") or "\\" in rel:
+            return None
+        root = DOWNLOADS_DIR.resolve()
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root):
+            return None
+        return target
+
+    def do_GET(self):
+        target = self._resolve_safe_path()
+        if target is None:
+            self._reject(403, "Forbidden")
+            return
+        if target.is_dir():
+            target = target / "index.html"
+        if target.suffix.lower() not in ALLOWED_GAME_EXTENSIONS:
+            self._reject(403, "Forbidden file type")
+            return
+        if not target.exists() or not target.is_file():
+            self._reject(404, "Not found")
+            return
+        if target.suffix.lower() in (".html", ".htm"):
+            raw_html = target.read_bytes()
+            text = raw_html.decode("utf-8", errors="replace")
+            if "</body>" in text.lower():
+                idx = text.lower().rfind("</body>")
+                text = text[:idx] + _SANDBOX_SHIM + text[idx:]
+            else:
+                text = text + _SANDBOX_SHIM
+            body = text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        self._reject(405, "Method Not Allowed")
+
+    def do_PUT(self):
+        self._reject(405, "Method Not Allowed")
+
+    def do_DELETE(self):
+        self._reject(405, "Method Not Allowed")
+
+
 class AppHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
@@ -438,10 +599,51 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def _has_valid_token(self, qs: Optional[Dict[str, List[str]]] = None, allow_query: bool = False) -> bool:
+        hdr = self.headers.get("X-COOP-Token", "")
+        if hdr and hmac.compare_digest(hdr, SESSION_TOKEN):
+            return True
+        if allow_query and qs:
+            qt = (qs.get("token") or [""])[0]
+            if qt and hmac.compare_digest(qt, SESSION_TOKEN):
+                return True
+        return False
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+        if path.startswith("/api/"):
+            if not self._has_valid_token():
+                self.send_error(403, "Forbidden")
+                return
+        else:
+            if path in ("/", "/main.html"):
+                body = HTML_PATH.read_text(encoding="utf-8").replace("__COOP_SESSION_TOKEN__", SESSION_TOKEN).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            m = re.fullmatch(r"/downloads/([a-zA-Z0-9_-]+)/(banner|icon)\.png", path)
+            if m:
+                asset = (DOWNLOADS_DIR / m.group(1) / f"{m.group(2)}.png").resolve()
+                if asset.is_relative_to(DOWNLOADS_DIR.resolve()) and asset.is_file():
+                    data_bytes = asset.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(data_bytes)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(data_bytes)
+                    return
+                self.send_error(404, "Not Found")
+                return
+            self.send_error(403, "Forbidden")
+            return
         if path == "/api/coop/context":
             acc = _load_json(ACCOUNT_FILE, None)
             settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
@@ -523,7 +725,29 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/shutdown":
+            sd_hdr = self.headers.get("X-COOP-Shutdown", "")
+            if not (self._has_valid_token() or (sd_hdr and hmac.compare_digest(sd_hdr, SHUTDOWN_TOKEN))):
+                self.send_error(403, "Forbidden")
+                return
+        elif path == "/api/leave":
+            if not self._has_valid_token(qs=qs, allow_query=True):
+                self.send_error(403, "Forbidden")
+                return
+        else:
+            if not self._has_valid_token():
+                self.send_error(403, "Forbidden")
+                return
+
         length = int(self.headers.get("Content-Length", "0"))
+        max_len = MAX_ACCOUNT_BODY_BYTES if path == "/api/account" else MAX_API_BODY_BYTES
+        if length > max_len:
+            self.send_error(413, "Payload Too Large")
+            return
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -531,7 +755,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             data = {}
 
         resp = {"ok": True}
-        if self.path == "/api/coop/send":
+        if path == "/api/coop/send":
             COOP_BUS_MESSAGES.append(data)
             if len(COOP_BUS_MESSAGES) > 200:
                 del COOP_BUS_MESSAGES[:-200]
@@ -764,15 +988,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                             names = zf.namelist()
                             top = names[0].split("/")[0] if names else ""
                             prefix = f"{top}/Games/{folder}/" if top else f"Games/{folder}/"
-                            for member in zf.infolist():
-                                if member.is_dir() or not member.filename.startswith(prefix):
-                                    continue
-                                rel = member.filename[len(prefix):]
-                                if not rel:
-                                    continue
-                                dest = g_dir / rel
-                                dest.parent.mkdir(parents=True, exist_ok=True)
-                                dest.write_bytes(zf.read(member.filename))
+                            _safe_extract_game_zip(zf, prefix, g_dir)
                         if _is_game_downloaded(folder):
                             extracted = True
                             break
@@ -821,33 +1037,26 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             g_dir = DOWNLOADS_DIR / folder
             launch_url = ""
             if (g_dir / "game" / "index.html").exists():
-                launch_url = f"/downloads/{folder}/game/index.html"
+                launch_url = f"http://127.0.0.1:{GAME_PORT}/{folder}/game/index.html"
             elif (g_dir / "index.html").exists():
-                launch_url = f"/downloads/{folder}/index.html"
-            elif (g_dir / "run.bat").exists():
-                env = {
-                    **os.environ,
-                    "COOP_PLAYER_NAME": player_name,
-                    "COOP_PLAYER_AVATAR": str(acc.get("image", "")),
-                    "COOP_LOBBY_ID": chosen["id"],
-                    "COOP_API_URL": "http://127.0.0.1:54549",
-                    "COOP_LANG": lang,
-                    "COOP_THEME": theme_pal["mode"],
-                }
-                subprocess.Popen(["cmd.exe", "/c", "run.bat"], cwd=str(g_dir), env=env)
+                launch_url = f"http://127.0.0.1:{GAME_PORT}/{folder}/index.html"
 
-            resp = {
-                "ok": True,
-                "game": game_id,
-                "folder": folder,
-                "lobby": chosen["id"],
-                "reason": reason,
-                "launch_url": launch_url,
-                "language": lang,
-                "theme": theme_pal,
-                "player": {"name": player_name, "image": acc.get("image", ""), "description": acc.get("description", "")},
-            }
-        elif self.path == "/api/leave":
+            if not launch_url:
+                ACTIVE_GAME_PLAYERS[game_id] = 0
+                resp = {"ok": False, "error": "Game has no safe HTML5 entry point."}
+            else:
+                resp = {
+                    "ok": True,
+                    "game": game_id,
+                    "folder": folder,
+                    "lobby": chosen["id"],
+                    "reason": reason,
+                    "launch_url": launch_url,
+                    "language": lang,
+                    "theme": theme_pal,
+                    "player": {"name": player_name, "image": acc.get("image", ""), "description": acc.get("description", "")},
+                }
+        elif path == "/api/leave":
             game_id = str(data.get("game", "")).strip()
             if game_id:
                 ACTIVE_GAME_PLAYERS[game_id] = max(0, ACTIVE_GAME_PLAYERS.get(game_id, 0) - 1)
@@ -928,6 +1137,23 @@ def _show_splash():
         return None
 
 
+def _send_local_shutdown(port: int) -> None:
+    import urllib.request
+    tok = ""
+    try:
+        if SHUTDOWN_TOKEN_FILE.exists():
+            tok = SHUTDOWN_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        pass
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/shutdown",
+        data=b"{}",
+        headers={"X-COOP-Shutdown": tok},
+        method="POST",
+    )
+    urllib.request.urlopen(req, timeout=1.5)
+
+
 def main() -> None:
     PORT = 54549
     import time
@@ -944,9 +1170,7 @@ def main() -> None:
                 return
         _close_coop_windows()
         try:
-            import urllib.request
-            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/shutdown", data=b"{}", method="POST")
-            urllib.request.urlopen(req, timeout=1.5)
+            _send_local_shutdown(PORT)
         except Exception:
             pass
         for _ in range(25):
@@ -972,15 +1196,19 @@ def main() -> None:
                 return
         _close_coop_windows()
         try:
-            import urllib.request
-            req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/shutdown", data=b"{}", method="POST")
-            urllib.request.urlopen(req, timeout=1.5)
+            _send_local_shutdown(PORT)
         except Exception:
             pass
         time.sleep(0.4)
         server = SingleInstanceHTTPServer(("127.0.0.1", PORT), AppHandler)
 
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    SHUTDOWN_TOKEN_FILE.write_text(SHUTDOWN_TOKEN, encoding="utf-8")
+    _cleanup_blocked_files(DOWNLOADS_DIR)
+    sandbox_server = SingleInstanceHTTPServer(("127.0.0.1", GAME_PORT), GameSandboxHandler)
+
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=sandbox_server.serve_forever, daemon=True).start()
     threading.Thread(target=_hotkey_listener, daemon=True).start()
     _open_app_window(PORT)
     if splash:

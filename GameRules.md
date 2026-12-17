@@ -23,11 +23,12 @@ Games/
         └── assets/             # JS, CSS, sprites, audio (ALL paths MUST be relative: ./assets/...)
 ```
 
-### Entry Point Resolution Order
+### Entry Point Resolution Order (HTML5 / WebAssembly Only)
 When CO-OP launches a game (`POST /api/launch`), it checks in this exact order:
-1. `downloads/<folder>/game/index.html` → Loads inside CO-OP's full-screen sandboxed `<iframe>`. **(Preferred)**
-2. `downloads/<folder>/index.html` → Loads inside CO-OP's full-screen sandboxed `<iframe>`.
-3. `downloads/<folder>/run.bat` → Spawns `cmd.exe /c run.bat` externally in `cwd = downloads/<folder>` with CO-OP environment variables injected.
+1. `downloads/<folder>/game/index.html` → Loads inside CO-OP's isolated cross-origin sandbox (`http://127.0.0.1:54550`). **(Preferred)**
+2. `downloads/<folder>/index.html` → Loads inside CO-OP's isolated cross-origin sandbox (`http://127.0.0.1:54550`).
+
+> **Security Policy**: For user protection against malware, CO-OP **never** executes `.bat`, `.cmd`, `.exe`, `.dll`, `.ps1`, `.vbs`, `.py`, `.msi`, `.sh`, or any native binary/script. Non-allowlisted files are automatically stripped during ZIP extraction.
 
 ---
 
@@ -209,12 +210,18 @@ CO-OP provides a built-in local AI chatbot service so games can add smart NPCs, 
 
 ## 10. Security, Sandbox & Controls
 
-1. **Sandbox**: HTML5 games run inside `<iframe sandbox="allow-scripts allow-same-origin">`. Never call `window.open()`, never modify `window.top.location`, and never make external internet `fetch()` calls.
-2. **Full-Screen Viewport**: `html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }`.
-3. **Reserved Keys**:
+1. **HTML5 / WebAssembly Only (No Executables)**: CO-OP strips and blocks all executables and OS scripts (`.bat`, `.cmd`, `.exe`, `.dll`, `.ps1`, `.vbs`, `.py`, `.msi`, `.scr`, `.sh`, `.lnk`, `.hta`, `.jar`, `.reg`). Only static web/media extensions (`.html`, `.htm`, `.js`, `.mjs`, `.css`, `.json`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.ico`, `.wav`, `.mp3`, `.ogg`, `.woff`, `.woff2`, `.ttf`, `.wasm`) are extracted and served.
+2. **ZIP Archive Limits & Path Traversal Protection**: Game archives are capped at **500 files**, **15 MB per file**, and **50 MB total**. Any `..`, absolute path, or directory-escape attempt is rejected.
+3. **Isolated Cross-Origin Sandbox (`http://127.0.0.1:54550`)**: Games are served from a dedicated read-only origin separate from the launcher (`http://127.0.0.1:54549`) inside `<iframe sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" allow="">`, with strict HTTP security headers:
+   - `Content-Security-Policy`: `default-src 'self' 'unsafe-inline' blob: data:; connect-src 'none'; frame-ancestors http://127.0.0.1:54549; object-src 'none'; base-uri 'self'; form-action 'none';`
+   - `Permissions-Policy`: Blocks `camera`, `microphone`, `geolocation`, `clipboard-read`, `clipboard-write`, `usb`, `serial`, `hid`, `bluetooth`, and `payment`.
+   - `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+4. **`postMessage`-Only Capability Bridge**: Because `connect-src 'none'` blocks direct network `fetch()`/`WebSocket` from inside games, all communication (data storage, lobbies, AI chat, scores, and leave) **must** go through `window.parent.postMessage(..., "http://127.0.0.1:54549")`, which is origin-verified, rate-limited (30 msg/s; 1 AI call/s), and capped at `16 KB` per message.
+5. **Full-Screen Viewport**: `html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }`.
+6. **Reserved Keys**:
    - **`Escape` (`Esc`)**: Reserved for CO-OP's **Game Menu** (Resume, Bot/Game Settings, Leave Game). Never call `e.stopPropagation()` on `Escape`.
    - **`Tab`**: Reserved for CO-OP's **Leaderboard** overlay. Never call `e.stopPropagation()` on `Tab`.
-4. **Exit**: Calling `COOP.leave()` (`coop_leave`) decrements the active player count (`POST /api/leave`) and returns to the Discover screen.
+7. **Exit**: Calling `COOP.leave()` (`coop_leave`) decrements the active player count (`POST /api/leave`) and returns to the Discover screen.
 
 ---
 

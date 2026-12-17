@@ -461,6 +461,11 @@
   </div>
 
 <script>
+  const COOP_TOKEN = "__COOP_SESSION_TOKEN__";
+  const GAME_ORIGIN = "http://127.0.0.1:54550";
+  const _msgTimestamps = [];
+  const _aiTimestamps = [];
+
   const I18N = {
     en: { account: "Account", friends: "Friends", messages: "Messages", discover: "Discover", settings: "Settings", search: "Search", play: "Play", back: "Back", online: "Online Players", createLobby: "Create Lobby", joinLobby: "Join Lobby", lang: "Language", darkMode: "Dark Mode", windowMode: "Window Mode", windowed: "Windowed", fullscreen: "Fullscreen", hideTaskbar: "Hide from Taskbar", hideKey: "Hide Key (Ctrl + Key to show)", pressKey: "Press any key...", revokeTos: "Revoke Authorization", friendsDesc: "Online LAN friends appear here.", messagesDesc: "Global & direct LAN messages.", createAccDesc: "Create your unique account to continue.", uniqueName: "Unique Name", bio: "Description / Bio", saveAcc: "Save Account", createAcc: "Create Account", tosTitle: "Terms of Service", tosAccept: "Accept & Continue" },
     fr: { account: "Compte", friends: "Amis", messages: "Messages", discover: "Découvrir", settings: "Paramètres", search: "Rechercher", play: "Jouer", back: "Retour", online: "Joueurs en ligne", createLobby: "Créer un salon", joinLobby: "Rejoindre", lang: "Langue", darkMode: "Mode sombre", windowMode: "Mode fenêtre", windowed: "Fenêtré", fullscreen: "Plein écran", hideTaskbar: "Masquer de la barre", hideKey: "Touche masquer (Ctrl + Touche)", pressKey: "Appuyez sur une touche...", revokeTos: "Révoquer l'autorisation", friendsDesc: "Vos amis LAN en ligne apparaissent ici.", messagesDesc: "Messages globaux et directs sur le LAN.", createAccDesc: "Créez votre compte unique pour continuer.", uniqueName: "Nom unique", bio: "Description / Bio", saveAcc: "Enregistrer", createAcc: "Créer un compte", tosTitle: "Conditions d'utilisation", tosAccept: "Accepter et continuer" },
@@ -563,7 +568,7 @@
 
   async function initApp() {
     try {
-      const res = await fetch("/api/state");
+      const res = await fetch("/api/state", { headers: { "X-COOP-Token": COOP_TOKEN } });
       const data = await res.json();
       if (data.games) GAMES = data.games;
       if (data.settings) {
@@ -605,8 +610,8 @@
     await api("/api/settings", patch);
     const gf = document.getElementById("gameFrame");
     if (gf && gf.contentWindow) {
-      if ("language" in patch) gf.contentWindow.postMessage({ type: "coop_lang_change", language: lang }, "*");
-      if ("dark_mode" in patch) gf.contentWindow.postMessage({ type: "coop_theme_change", theme: getThemePayload() }, "*");
+      if ("language" in patch) gf.contentWindow.postMessage({ type: "coop_lang_change", language: lang }, GAME_ORIGIN);
+      if ("dark_mode" in patch) gf.contentWindow.postMessage({ type: "coop_theme_change", theme: getThemePayload() }, GAME_ORIGIN);
     }
     renderPage();
   }
@@ -630,7 +635,7 @@
     try {
       const res = await fetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-COOP-Token": COOP_TOKEN },
         body: JSON.stringify(body || {})
       });
       return await res.json();
@@ -786,7 +791,7 @@
         const frameUrl = `${activeGameUrl}${sep}player=${encodeURIComponent(account ? account.name : "Player")}&lang=${encodeURIComponent(lang)}&theme=${encodeURIComponent(themeMode)}&lobby=${encodeURIComponent(activeLobby || "")}`;
         host.innerHTML = `
           <div class="game-fullscreen" style="padding:0;">
-            <iframe id="gameFrame" src="${frameUrl}" onload="onGameFrameLoad(this)" sandbox="allow-scripts allow-same-origin" style="width:100%;height:100%;border:none;background:#000;"></iframe>
+            <iframe id="gameFrame" src="${frameUrl}" onload="onGameFrameLoad(this)" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" allow="" style="width:100%;height:100%;border:none;background:#000;"></iframe>
             <div style="position:fixed;top:12px;left:12px;z-index:5200;padding:6px 12px;border-radius:999px;background:rgba(0,0,0,0.6);color:#fff;font-size:12px;font-weight:600;pointer-events:none;">Esc: Menu · Tab: Leaderboard</div>
             <div id="overlayHost"></div>
           </div>`;
@@ -1079,65 +1084,49 @@
         theme: getThemePayload(),
         lobby: activeLobby || "",
         game_settings: getGameCfg(selectedGame)
-      }, "*");
-    } catch {}
-    try {
-      const cw = iframe.contentWindow;
-      const cd = iframe.contentDocument;
-      if (cw) {
-        cw.addEventListener("keydown", e => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            escOpen = !escOpen;
-            renderOverlayMenus();
-          } else if (e.key === "Tab") {
-            e.preventDefault();
-            if (!tabOpen) { tabOpen = true; renderOverlayMenus(); }
-          }
-        });
-        cw.addEventListener("keyup", e => {
-          if (e.key === "Tab" && tabOpen) {
-            tabOpen = false;
-            renderOverlayMenus();
-          }
-        });
-      }
-      if (cd && playerName) {
-        const fillInputs = () => {
-          cd.querySelectorAll("input").forEach(inp => {
-            const ph = (inp.placeholder || "").toLowerCase();
-            if (ph.includes("name") || ph.includes("nick") || ph.includes("pseudo")) {
-              inp.value = playerName;
-              inp.readOnly = true;
-              inp.dispatchEvent(new Event("input", { bubbles: true }));
-            }
-          });
-        };
-        fillInputs();
-        setTimeout(fillInputs, 250);
-      }
+      }, GAME_ORIGIN);
     } catch {}
   }
 
   window.addEventListener("beforeunload", () => {
     if (currentPage === "play") {
-      navigator.sendBeacon("/api/leave", JSON.stringify({ game: selectedGame }));
+      navigator.sendBeacon(`/api/leave?token=${encodeURIComponent(COOP_TOKEN)}`, JSON.stringify({ game: selectedGame }));
     }
   });
 
   window.addEventListener("message", async e => {
+    if (e.origin !== GAME_ORIGIN) return;
+    const gf = document.getElementById("gameFrame");
+    if (!gf || e.source !== gf.contentWindow) return;
     const msg = e.data;
     if (!msg || typeof msg !== "object") return;
+    try {
+      if (JSON.stringify(msg).length > 16384) return;
+    } catch { return; }
+
+    const now = Date.now();
+    while (_msgTimestamps.length && now - _msgTimestamps[0] > 1000) _msgTimestamps.shift();
+    if (_msgTimestamps.length >= 30) return;
+    _msgTimestamps.push(now);
+
     const reply = (type, payload) => {
-      if (e.source) e.source.postMessage({ type, reqId: msg.reqId, ...payload }, "*");
+      if (e.source) e.source.postMessage({ type, reqId: msg.reqId, ...payload }, GAME_ORIGIN);
     };
-    if (msg.type === "coop_send") {
+    if (msg.type === "coop_key") {
+      if (msg.key === "Escape" && msg.down) {
+        escOpen = !escOpen;
+        renderOverlayMenus();
+      } else if (msg.key === "Tab") {
+        tabOpen = !!msg.down;
+        renderOverlayMenus();
+      }
+    } else if (msg.type === "coop_send") {
       await api("/api/coop/send", msg.payload || {});
     } else if (msg.type === "coop_score") {
       await api("/api/highscore", { game: selectedGame, score: Number(msg.score || 0) });
     } else if (msg.type === "coop_leave") {
       await leaveGame();
-    } else if (msg.type === "coop_context" && e.source) {
+    } else if (msg.type === "coop_context") {
       const playerObj = account ? { name: account.name, description: account.description || "", image: account.image || "" } : { name: "Player" };
       e.source.postMessage({
         type: "coop_context_res",
@@ -1147,7 +1136,7 @@
         theme: getThemePayload(),
         lobby: activeLobby || "",
         game_settings: getGameCfg(selectedGame)
-      }, "*");
+      }, GAME_ORIGIN);
     } else if (msg.type === "coop_data_get") {
       reply("coop_data_res", await api("/api/coop/data/get", { game: selectedGame, key: msg.key || "" }));
     } else if (msg.type === "coop_data_set") {
@@ -1156,7 +1145,7 @@
       reply("coop_data_res", await api("/api/coop/data/delete", { game: selectedGame, key: msg.key || "" }));
     } else if (msg.type === "coop_lobby_list") {
       try {
-        const r = await fetch(`/api/coop/lobbies?game=${encodeURIComponent(selectedGame || "")}`);
+        const r = await fetch(`/api/coop/lobbies?game=${encodeURIComponent(selectedGame || "")}`, { headers: { "X-COOP-Token": COOP_TOKEN } });
         reply("coop_lobby_res", await r.json());
       } catch { reply("coop_lobby_res", { ok: false, lobbies: [] }); }
     } else if (msg.type === "coop_lobby_create") {
@@ -1177,10 +1166,16 @@
       reply("coop_lobby_res", res);
     } else if (msg.type === "coop_ai_models") {
       try {
-        const r = await fetch("/api/coop/ai/models");
+        const r = await fetch("/api/coop/ai/models", { headers: { "X-COOP-Token": COOP_TOKEN } });
         reply("coop_ai_res", await r.json());
       } catch { reply("coop_ai_res", { ok: false, models: [] }); }
     } else if (msg.type === "coop_ai_chat") {
+      while (_aiTimestamps.length && now - _aiTimestamps[0] > 1000) _aiTimestamps.shift();
+      if (_aiTimestamps.length >= 1) {
+        reply("coop_ai_res", { ok: false, error: "Rate limited" });
+        return;
+      }
+      _aiTimestamps.push(now);
       reply("coop_ai_res", await api("/api/coop/ai/chat", {
         model: msg.model || "0.6B",
         prompt: msg.prompt || "",
