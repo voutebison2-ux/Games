@@ -1,7 +1,7 @@
 # CO-OP Game Developer Specification (`GameRules.md`)
 
 > **Audience**: AI coding agents and game developers building games for the **CO-OP** platform (`https://github.com/voutebison2-ux/Games/tree/main/Games/`).
-> Every rule in this document is mandatory unless explicitly marked **Optional**. Follow it verbatim so CO-OP can discover, download, sandbox, launch, identify players, sync state, and exit your game cleanly.
+> Every rule in this document is mandatory unless explicitly marked **Optional**. Follow it verbatim so CO-OP can discover, download, sandbox, launch, localize, theme-sync, identify players, persist anti-cheat encrypted data, manage lobbies, serve local AI, and exit your game cleanly.
 
 ---
 
@@ -15,8 +15,8 @@ Your game folder **must** follow this exact layout:
 Games/
 └── <game_folder>/              # URL-safe folder name (e.g. snake_io_release, poker_arena)
     ├── config.json             # REQUIRED: Game metadata, creator, tags, & supported settings
-    ├── icon.png                # REQUIRED: Square game icon (recommended 256x256 or 512x512 PNG)
-    ├── banner.png              # REQUIRED: Wide card banner (recommended 16:9 PNG, e.g. 800x450)
+    ├── icon.png                # REQUIRED: Square game icon (256x256 or 512x512 PNG)
+    ├── banner.png              # REQUIRED: Wide card banner (16:9 PNG, e.g. 800x450)
     ├── run.bat                 # REQUIRED: Fallback Windows launcher for native/non-HTML games
     └── game/                   # RECOMMENDED (required for in-app iframe play)
         ├── index.html          # Main HTML5 game entry point
@@ -29,19 +29,13 @@ When CO-OP launches a game (`POST /api/launch`), it checks in this exact order:
 2. `downloads/<folder>/index.html` → Loads inside CO-OP's full-screen sandboxed `<iframe>`.
 3. `downloads/<folder>/run.bat` → Spawns `cmd.exe /c run.bat` externally in `cwd = downloads/<folder>` with CO-OP environment variables injected.
 
-If you build an HTML5/Canvas/WebGL/React/Vite game, place the compiled production output inside `game/` so `game/index.html` works seamlessly inside CO-OP's full-screen frame.
-
 ---
 
 ## 2. Complete `config.json` Schema
 
-CO-OP fetches `config.json` during repository scanning to display your game card and detail page, and during gameplay to render game-specific settings in the `Esc` menu.
-
-### Fields
-
 | Key | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `id` | `string` | **Required** | Unique lowercase slug (e.g. `"snake_io"`). Used for highscores, downloads tracking, player counts, and game settings storage. |
+| `id` | `string` | **Required** | Unique lowercase slug (e.g. `"snake_io"`). Used for encrypted saves, highscores, player counts, and game settings. |
 | `title` | `string` | **Required** | Display name shown on the Discover card, download screen, and detail view. |
 | `description` | `string` | **Required** | Full game description shown on the Details view. |
 | `version` | `string` | **Required** | Semantic version string (e.g. `"1.0.0"`). |
@@ -49,16 +43,8 @@ CO-OP fetches `config.json` during repository scanning to display your game card
 | `max_players_per_server` | `number` | **Required** | Integer maximum players per lobby/server (e.g. `8`, `10`). |
 | `creator` | `string` | **Required** | Creator or studio name displayed on the card subtitle. |
 | `tags` | `string[]` | **Required** | Array of lowercase tags used for discovery/filtering (e.g. `["arcade", "bots", "lan"]`). |
-| `settings` | `string[]` | **Optional** | Array of CO-OP `Esc`-menu setting keys supported by this game. Omit or pass `[]` if the game has no bot/lobby settings. |
+| `settings` | `string[]` | **Optional** | Array of CO-OP `Esc`-menu setting keys supported by this game (`"bots_enabled"`, `"bot_count"`, `"bot_difficulty"`). |
 | `certified` | `boolean` | **Optional** | Set by platform maintainers (`true`/`false`). Uncertified games show a disclaimer in ToS. |
-
-### Supported `settings` Keys
-Only declare keys your game actually implements:
-- `"bots_enabled"` — Boolean toggle (`true` / `false`)
-- `"bot_count"` — Integer `0` to `7`
-- `"bot_difficulty"` — `"easy"` | `"medium"` | `"hard"`
-
-### Example `config.json`
 
 ```json
 {
@@ -78,216 +64,247 @@ Only declare keys your game actually implements:
 
 ## 3. Asset & Path Requirements
 
-1. **`icon.png`**:
-   - Must exist at `Games/<game_folder>/icon.png`.
-   - Displayed on the full-screen download splash (`120x120` rounded icon) and detail screens.
-2. **`banner.png`**:
-   - Must exist at `Games/<game_folder>/banner.png`.
-   - Displayed as the Discover card background with a dark bottom gradient overlay (`linear-gradient(to top, rgba(0,0,0,0.75), rgba(0,0,0,0.15))`), so keep key artwork centered/top-weighted and readable with white text at the bottom-left.
-3. **Relative Paths Only (Critical for Vite / Bundlers)**:
-   - Because CO-OP serves your game from `/downloads/<folder>/game/index.html`, **never** use root-absolute paths like `/assets/main.js` or `/sprites/hero.png`.
-   - Always use relative paths (`./assets/main.js`). For Vite, set `base: './'` in `vite.config.js` / `vite.config.ts`.
-4. **Offline-Ready Assets**:
-   - Bundle all fonts, images, sounds, and scripts inside `game/assets/`. Do **not** depend on Google Fonts, external CDNs, or remote image URLs.
+1. **`icon.png`**: Displayed on the full-screen download splash (`120x120` rounded icon) and detail screens.
+2. **`banner.png`**: Displayed as the Discover card background with a dark bottom gradient overlay. Keep key artwork centered/top-weighted so white text at the bottom-left stays legible.
+3. **Relative Paths Only**: Serve from `./assets/...` (for Vite, set `base: './'`). Never use root-absolute `/assets/...` paths.
+4. **Offline-Ready**: Bundle all fonts, images, sounds, and scripts inside `game/assets/`. Do not depend on external CDNs.
 
 ---
 
-## 4. Player Identity / Pseudo Delivery (Mandatory)
+## 4. Language Synchronization (`en`, `fr`, `de` ONLY)
 
-Every user in CO-OP already has a **unique, persistent account pseudo** (name, optional bio/description, and circular avatar).
+CO-OP supports exactly **3 languages**:
+- `"en"` — English
+- `"fr"` — French (`Français`)
+- `"de"` — German (`Deutsch`)
 
 ### Rules
-- **NEVER** block gameplay behind your own mandatory account/login/signup screen.
-- **ALWAYS** use the CO-OP player's pseudo (`player.name`) as their in-game display name, leaderboard name, and network identifier.
-- If your game has a title/lobby screen with a nickname `<input>`, pre-fill it with the CO-OP pseudo (and preferably auto-start or display `"Playing as <pseudo>"`). Note: CO-OP also attempts to auto-fill `<input>` fields whose `placeholder` contains `"name"`, `"nick"`, or `"pseudo"`, **but your game must read the pseudo explicitly** using the mechanisms below.
+- Every game **must** read the launcher's active language and translate its UI/menus/HUD accordingly (`en`, `fr`, `de`).
+- Never hardcode a separate language selector that overrides the launcher, or expose unsupported languages.
+- Delivery channels:
+  1. URL query param: `?lang=en|fr|de`
+  2. `coop_init` and `coop_context_res` `postMessage`: `msg.language` (`"en" | "fr" | "de"`)
+  3. Live update event: `window.addEventListener("message", ...)` receives `{ type: "coop_lang_change", language: "fr" }` whenever the user switches language in CO-OP.
+  4. Native `run.bat` env var: `COOP_LANG=en|fr|de`.
 
-### How CO-OP Delivers the Player Pseudo
+---
 
-#### A. HTML5 / `<iframe>` Games (3 ways, use all or any)
-1. **URL Query Parameters** (available synchronously at startup):
-   - `?player=<encoded_pseudo>&lobby=<encoded_lobby_id>`
-   - Read with:
-     ```js
-     const params = new URLSearchParams(window.location.search);
-     const playerName = params.get("player") || "Player";
-     const lobbyId = params.get("lobby") || "";
-     ```
-2. **`coop_init` `postMessage`** (pushed automatically by CO-OP when the iframe finishes loading):
-   ```js
+## 5. Theme & Color Synchronization
+
+Games must adapt their UI chrome, menus, cards, and backgrounds (where appropriate) to match the launcher's Light or Dark mode palette.
+
+### Delivery Channels
+1. URL query param: `?theme=light|dark`
+2. `coop_init` and `coop_context_res`: `msg.theme` palette object:
+   ```json
    {
-     type: "coop_init",
-     player: {
-       name: "Alice",
-       description: "Hello!",
-       image: "#0088ff" // hex color or data:image/... URL
-     },
-     lobby: "COOP-1234 (Created new server)",
-     game_settings: {
-       bots_enabled: true,
-       bot_count: 2,
-       bot_difficulty: "medium"
-     }
+     "mode": "dark",
+     "bg": "#121215",
+     "surface": "#2b2b33",
+     "card": "#25252b",
+     "border": "#34343c",
+     "text": "#f4f4f6",
+     "muted": "#9898a2",
+     "accent": "#0088ff"
    }
    ```
-3. **`coop_context` Request/Response** (pull on demand):
-   - Send `window.parent.postMessage({ type: "coop_context" }, "*")`
-   - Receive:
-     ```js
-     {
-       type: "coop_context_res",
-       account: { name: "Alice", description: "...", image: "..." },
-       player:  { name: "Alice", description: "...", image: "..." },
-       lobby:   "COOP-1234 (...)",
-       game_settings: { bots_enabled: true, bot_count: 2, bot_difficulty: "medium" }
-     }
-     ```
-
-#### B. Native / `run.bat` Games
-When CO-OP executes `run.bat`, it injects these environment variables into the process:
-- `COOP_PLAYER_NAME` — Player's unique CO-OP pseudo
-- `COOP_PLAYER_AVATAR` — Avatar color hex or base64 data URL
-- `COOP_LOBBY_ID` — Assigned lobby ID (e.g. `COOP-4821`)
-- `COOP_API_URL` — `http://127.0.0.1:54549`
+   *(Light mode: `bg: "#ffffff"`, `surface: "#ffffff"`, `card: "#efefef"`, `border: "#dcdce0"`, `text: "#111111"`, `muted: "#77777e"`, `accent: "#0088ff"`.)*
+3. Live update event: `{ type: "coop_theme_change", theme: { ...palette... } }` pushed via `postMessage` when toggled in Settings.
+4. Native `run.bat` env var: `COOP_THEME=light|dark`.
 
 ---
 
-## 5. CO-OP Communication & Sandbox Bridge API
+## 6. Immutable Profile Pseudos (Mandatory)
 
-Games do **not** implement their own internet servers or external matchmaking. All communication goes through the CO-OP host.
+Every CO-OP user has a unique, verified profile pseudo (`player.name`).
+- **Pseudos CANNOT be changed inside games.**
+- **NEVER** show a separate login/signup screen or editable nickname box that lets players spoof or change their name.
+- Always display and use `COOP.getPlayerName()` (if a legacy menu input exists, lock it with `readOnly = true` and `disabled` styling).
+- Delivery channels:
+  1. URL query param: `?player=<encoded_pseudo>`
+  2. `coop_init` / `coop_context_res`: `msg.player` (`{ name, description, image }`)
+  3. Native `run.bat` env vars: `COOP_PLAYER_NAME`, `COOP_PLAYER_AVATAR`.
 
-### A. `postMessage` Bridge (for HTML5 `<iframe>` Games)
+---
 
-| Direction | `msg.type` | Payload & Purpose |
+## 7. Encrypted Launcher Data Management (Anti-Cheat Storage)
+
+**ALL** game data (saves, progression, inventory, stats, unlocked items, match records) **must** be stored through the CO-OP Launcher Data Management System.
+- **NEVER** store authoritative saves, scores, currencies, or progress in `localStorage`, `sessionStorage`, cookies, or unencrypted JSON files where a player could edit values to cheat.
+- CO-OP stores per-game data in `coop_party/data/games/<game_id>.dat`, **XOR-encrypted and HMAC-SHA256 signed**. Any manual modification to the `.dat` file invalidates the HMAC signature, returning `tampered: true` and `{}`.
+
+### Bridge API (`postMessage`)
+- **Get**: `{ type: "coop_data_get", reqId, key }` → `coop_data_res` `{ ok: true, data: <value>, tampered: false }` (omit `key` or pass `""` to fetch the entire game store).
+- **Set**: `{ type: "coop_data_set", reqId, key, value }` → `coop_data_res` `{ ok: true }`.
+- **Delete**: `{ type: "coop_data_delete", reqId, key }` → `coop_data_res` `{ ok: true }`.
+
+### Local HTTP API (`http://127.0.0.1:54549`)
+- `POST /api/coop/data/get` with `{"game": "<game_id>", "key": "<key>"}`
+- `POST /api/coop/data/set` with `{"game": "<game_id>", "key": "<key>", "value": <any_json>}`
+- `POST /api/coop/data/delete` with `{"game": "<game_id>", "key": "<key>"}`
+- `POST /api/highscore` with `{"game": "<game_id>", "score": <int>}` (or `coop_score` `postMessage`).
+
+---
+
+## 8. Centralized Lobby & Server Management
+
+**ALL** lobby and server management (creating, browsing, joining, renaming, leaving lobbies) **must** go through the CO-OP Launcher.
+- **NEVER** implement an independent server list, custom matchmaking server, or separate lobby system outside CO-OP.
+- On launch, CO-OP passes the active lobby ID via `?lobby=<id>`, `coop_init.lobby`, and `COOP_LOBBY_ID`.
+
+### Bridge API (`postMessage`)
+- `coop_lobby_list` → `coop_lobby_res` `{ ok, lobbies: [{ id, game, name, host, members, players, max }] }`
+- `coop_lobby_create` (`{ name, max }`) → `coop_lobby_res` `{ ok, lobby, lobbies }`
+- `coop_lobby_join` (`{ lobby_id }`) → `coop_lobby_res` `{ ok, lobby, lobbies }`
+- `coop_lobby_rename` (`{ lobby_id, name }`) → `coop_lobby_res` `{ ok, lobby, lobbies }`
+- `coop_lobby_leave` (`{ lobby_id }`) → `coop_lobby_res` `{ ok, lobbies }`
+
+### Local HTTP API (`http://127.0.0.1:54549`)
+- `GET /api/coop/lobbies?game=<game_id>`
+- `POST /api/coop/lobby/create` (`{"game", "name", "max"}`)
+- `POST /api/coop/lobby/join` (`{"lobby_id"}`)
+- `POST /api/coop/lobby/rename` (`{"lobby_id", "name"}`)
+- `POST /api/coop/lobby/leave` (`{"lobby_id"}`)
+- `POST /api/coop/send` / `GET /api/coop/messages` (or `coop_send` `postMessage`) for relaying live gameplay packets within a lobby.
+
+---
+
+## 9. Launcher AI Chatbot Service (`0.5B` & `0.6B` Models)
+
+CO-OP provides a built-in local AI chatbot service so games can add smart NPCs, hints, commentary, or dynamic dialogue without API keys or external servers.
+
+### Available Models
+- `"0.5B"` (`Qwen/Qwen2.5-0.5B-Instruct` / `qwen2.5:0.5b`) — Ultra-fast lightweight chat & NPC replies.
+- `"0.6B"` (`Qwen/Qwen3-0.6B` / `qwen3:0.6b`) — Slightly higher quality reasoning & dialogue.
+
+### Request Parameters (`POST /api/coop/ai/chat` or `coop_ai_chat` `postMessage`)
+| Field | Type | Description |
 | :--- | :--- | :--- |
-| Host → Game | `coop_init` | Sent on `iframe.onload`. Contains `{ player, lobby, game_settings }`. |
-| Game → Host | `coop_context` | Requests current context `{}` from the CO-OP host. |
-| Host → Game | `coop_context_res` | Response with `{ account, player, lobby, game_settings }`. |
-| Game → Host | `coop_send` | Relays a game/LAN message: `{ type: "coop_send", payload: { ... } }` → stored/broadcast on CO-OP's message bus (`POST /api/coop/send`). |
-| Game → Host | `coop_score` | Reports a player score to CO-OP's persistent highscore store: `{ type: "coop_score", score: 1250 }`. CO-OP automatically stores `max(old, new)` per game ID. |
-| Game → Host | `coop_leave` | Exits the game cleanly, decrements the active player count (`POST /api/leave`), and returns the user to CO-OP's Discover screen. |
+| `model` | `"0.5B"` \| `"0.6B"` | Which local model size to run (defaults to `"0.6B"`). |
+| `system_prompt` | `string` | Persona/role instructions for the AI (e.g. `"You are a sarcastic poker dealer."`). |
+| `prompt_prefix` | `string` | Text automatically prepended before every user/game prompt (e.g. `"[Game State: Round 3] "`). |
+| `prompt` | `string` | The actual player or game prompt. |
+| `history` | `Array<{role, content}>` | Optional prior turns (`role`: `"user"` \| `"assistant"`, last 12 kept). |
+| `restrictions` | `object` | Guardrails enforced by the launcher: |
+| ↳ `language` | `"en"` \| `"fr"` \| `"de"` | Defaults to the launcher's active language. |
+| ↳ `max_tokens` | `number` | Max generated tokens (`16`–`512`, default `128`). |
+| ↳ `max_chars` | `number` | Hard character cap (`32`–`2000`, default `400`). |
+| ↳ `temperature` | `number` | Sampling temperature (`0.0`–`1.5`, default `0.7`). |
+| ↳ `json_only` | `boolean` | Forces valid JSON output. |
+| ↳ `forbidden_words` | `string[]` | Blocked words (instructed in system prompt + post-filtered with `"[blocked]"`). |
 
-### B. Local HTTP API (for `run.bat` / Native Games or Same-Origin Poll)
-Base URL: `http://127.0.0.1:54549`
-
-| Method & Path | Request Body | Response |
-| :--- | :--- | :--- |
-| `GET /api/coop/context` | — | `{"ok": true, "account": {...}, "game_settings": {...}, "api_version": "1.0.01"}` |
-| `POST /api/coop/send` | Any JSON object (e.g. `{"game": "my_game", "from": "Alice", "lobby": "COOP-1234", "event": "move", "x": 10, "y": 20}`) | `{"ok": true}` |
-| `GET /api/coop/messages` | — | `{"ok": true, "messages": [ ...last 50 messages... ]}` |
-| `POST /api/highscore` | `{"game": "<game_id>", "score": 1250}` | `{"ok": true, "highscores": {...}}` |
-| `POST /api/leave` | `{"game": "<game_id>"}` | `{"ok": true, "game_counts": {...}}` |
-
-**Recommended `coop_send` Envelope** so messages from different games never collide:
+### Response
 ```json
 {
-  "game": "my_arcade_game",
-  "lobby": "COOP-1234",
-  "sender": "Alice",
-  "seq": 42,
-  "type": "state",
-  "data": {}
+  "ok": true,
+  "reply": "...",
+  "model": "0.6B",
+  "backend": "ollama",
+  "truncated": false
 }
 ```
+*(Note: If no local Ollama / `llama_cpp` / `transformers` runtime is installed on the host PC, CO-OP's built-in fallback responder still returns a valid language-aware, restriction-filtered response so games never crash.)*
 
 ---
 
-## 6. Security & Sandbox Constraints
+## 10. Security, Sandbox & Controls
 
-CO-OP runs HTML5 games inside:
-```html
-<iframe id="gameFrame" src="..." sandbox="allow-scripts allow-same-origin"></iframe>
-```
-Because of this sandbox and CO-OP's security model:
-1. **No Popups or Top Navigation**: `allow-popups` and `allow-top-navigation` are disabled. Never call `window.open(...)` or modify `window.top.location`.
-2. **No External Internet Calls**: Do not `fetch()` external APIs, analytics, ads, or remote WebSockets. All networking must stay local/LAN via CO-OP's communication API.
-3. **No Mandatory `localStorage` / Cookies**: Games should work cleanly even if storage is cleared or restricted; persist high scores via `coop_score` (`POST /api/highscore`) and settings via CO-OP.
-4. **No Filesystem / OS Assumptions (HTML5)**: Browser JS cannot read local files outside its own relative bundle.
-5. **Graceful Offline / Solo Fallback**: If `COOP_BUS_MESSAGES` has no other peers in the lobby, the game **must** still be playable solo (or with bots if configured).
+1. **Sandbox**: HTML5 games run inside `<iframe sandbox="allow-scripts allow-same-origin">`. Never call `window.open()`, never modify `window.top.location`, and never make external internet `fetch()` calls.
+2. **Full-Screen Viewport**: `html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }`.
+3. **Reserved Keys**:
+   - **`Escape` (`Esc`)**: Reserved for CO-OP's **Game Menu** (Resume, Bot/Game Settings, Leave Game). Never call `e.stopPropagation()` on `Escape`.
+   - **`Tab`**: Reserved for CO-OP's **Leaderboard** overlay. Never call `e.stopPropagation()` on `Tab`.
+4. **Exit**: Calling `COOP.leave()` (`coop_leave`) decrements the active player count (`POST /api/leave`) and returns to the Discover screen.
 
 ---
 
-## 7. Controls, Viewport & UX Rules
-
-1. **Full-Screen Fluid Viewport**:
-   - The `<iframe>` fills `100vw` × `100vh` with zero margin/padding.
-   - Set `html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }` and resize canvases dynamically on `window.addEventListener("resize", ...)`.
-2. **Reserved System Keys (CRITICAL)**:
-   - **`Escape` (`Esc`)**: Reserved by CO-OP for the **Game Menu** (Resume, Game-Specific Settings, Leave Game). Do **not** call `e.stopPropagation()` on `Escape` or hijack `Esc` for an un-closable modal.
-   - **`Tab`**: Reserved by CO-OP for the **Leaderboard** overlay (`keydown` shows it, `keyup` hides it). Do **not** rely on `Tab` for gameplay actions or call `e.stopPropagation()` on `Tab`.
-   - Always call `e.preventDefault()` only for gameplay keys (`ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Space`, `W/A/S/D`, etc.).
-3. **Game Audio**:
-   - Start Web Audio / `<audio>` only after the first user click/keypress to comply with browser autoplay policies, and include an in-game mute toggle if playing background music.
-4. **Exit Support**:
-   - Users can always exit via `Esc → Leave Game`. If your game also has a "Back to Hub" / "Quit" button, have it send `window.parent.postMessage({ type: "coop_leave" }, "*")`.
-
----
-
-## 8. Game Settings & Bots Integration
-
-If your `config.json` declares `"settings": ["bots_enabled", "bot_count", "bot_difficulty"]`:
-- Read `game_settings` from `coop_init` or `coop_context_res`:
-  ```js
-  const cfg = msg.game_settings || { bots_enabled: true, bot_count: 2, bot_difficulty: "medium" };
-  ```
-- **Respect every field**:
-  - `bots_enabled === false` → Spawn `0` AI bots.
-  - `bots_enabled === true` → Spawn `cfg.bot_count` bots (`0`–`7`).
-  - `bot_difficulty`:
-    - `"easy"`: slower reactions, occasional suboptimal turns/choices.
-    - `"medium"`: balanced reactions and objective seeking.
-    - `"hard"`: fast reactions, predictive avoidance/aiming.
-- **Note**: Users can change these settings while paused in `Esc`. If `coop_init` or `coop_context_res` delivers updated `game_settings`, apply them cleanly (either live or on next round start).
-
----
-
-## 9. Copy-Pasteable `coop-sdk.js` Boilerplate (HTML5)
-
-Include this tiny helper in `game/index.html` (or import it) so any HTML5 game integrates with CO-OP in seconds:
+## 11. Complete `coop-sdk.js` Boilerplate (HTML5)
 
 ```javascript
 window.COOP = (() => {
   const params = new URLSearchParams(window.location.search);
   const state = {
     player: { name: params.get("player") || "Player", description: "", image: "" },
+    language: ["en", "fr", "de"].includes(params.get("lang")) ? params.get("lang") : "en",
+    theme: { mode: params.get("theme") === "dark" ? "dark" : "light" },
     lobby: params.get("lobby") || "",
     settings: { bots_enabled: true, bot_count: 2, bot_difficulty: "medium" },
-    onReadyCallbacks: [],
-    onMessageCallbacks: [],
+    onReadyCbs: [],
+    onLangCbs: [],
+    onThemeCbs: [],
+    pending: new Map(),
+    reqSeq: 0,
     ready: false
   };
+
+  function request(type, payload, expectedResType) {
+    return new Promise((resolve) => {
+      const reqId = ++state.reqSeq;
+      state.pending.set(reqId, { expectedResType, resolve });
+      try {
+        window.parent.postMessage({ type, reqId, ...payload }, "*");
+      } catch {
+        state.pending.delete(reqId);
+        resolve({ ok: false });
+      }
+    });
+  }
 
   window.addEventListener("message", (e) => {
     const msg = e.data;
     if (!msg || typeof msg !== "object") return;
+    if (msg.reqId && state.pending.has(msg.reqId)) {
+      const entry = state.pending.get(msg.reqId);
+      if (!entry.expectedResType || msg.type === entry.expectedResType) {
+        state.pending.delete(msg.reqId);
+        entry.resolve(msg);
+        return;
+      }
+    }
     if (msg.type === "coop_init" || msg.type === "coop_context_res") {
       if (msg.player && msg.player.name) state.player = msg.player;
       else if (msg.account && msg.account.name) state.player = msg.account;
+      if (msg.language) state.language = msg.language;
+      if (msg.theme) state.theme = msg.theme;
       if (typeof msg.lobby === "string") state.lobby = msg.lobby;
       if (msg.game_settings) state.settings = { ...state.settings, ...msg.game_settings };
       if (!state.ready) {
         state.ready = true;
-        state.onReadyCallbacks.forEach((fn) => fn(state));
+        state.onReadyCbs.forEach((fn) => fn(state));
       }
+    } else if (msg.type === "coop_lang_change" && msg.language) {
+      state.language = msg.language;
+      state.onLangCbs.forEach((fn) => fn(state.language));
+    } else if (msg.type === "coop_theme_change" && msg.theme) {
+      state.theme = msg.theme;
+      state.onThemeCbs.forEach((fn) => fn(state.theme));
     }
   });
 
-  // Request context immediately in case coop_init already fired
   try { window.parent.postMessage({ type: "coop_context" }, "*"); } catch {}
-
-  // Fallback ready trigger if opened standalone outside CO-OP
   setTimeout(() => {
     if (!state.ready) {
       state.ready = true;
-      state.onReadyCallbacks.forEach((fn) => fn(state));
+      state.onReadyCbs.forEach((fn) => fn(state));
     }
   }, 150);
 
   return {
     getPlayerName: () => state.player.name || "Player",
     getPlayer: () => state.player,
+    getLanguage: () => state.language,
+    getTheme: () => state.theme,
     getLobby: () => state.lobby,
     getSettings: () => state.settings,
-    onReady: (fn) => (state.ready ? fn(state) : state.onReadyCallbacks.push(fn)),
+    onReady: (fn) => (state.ready ? fn(state) : state.onReadyCbs.push(fn)),
+    onLanguageChange: (fn) => state.onLangCbs.push(fn),
+    onThemeChange: (fn) => state.onThemeCbs.push(fn),
+    reportScore: (score) => {
+      try { window.parent.postMessage({ type: "coop_score", score: Math.floor(Number(score) || 0) }, "*"); } catch {}
+    },
+    leave: () => {
+      try { window.parent.postMessage({ type: "coop_leave" }, "*"); } catch {}
+    },
     send: (payload) => {
       try {
         window.parent.postMessage({
@@ -296,22 +313,29 @@ window.COOP = (() => {
         }, "*");
       } catch {}
     },
-    reportScore: (score) => {
-      try {
-        window.parent.postMessage({ type: "coop_score", score: Math.floor(Number(score) || 0) }, "*");
-      } catch {}
-    },
-    leave: () => {
-      try { window.parent.postMessage({ type: "coop_leave" }, "*"); } catch {}
-    },
     async pollMessages() {
       try {
         const res = await fetch("/api/coop/messages");
         const data = await res.json();
         return Array.isArray(data.messages) ? data.messages : [];
-      } catch {
-        return [];
-      }
+      } catch { return []; }
+    },
+    data: {
+      get: (key = "") => request("coop_data_get", { key }, "coop_data_res"),
+      set: (key, value) => request("coop_data_set", { key, value }, "coop_data_res"),
+      delete: (key) => request("coop_data_delete", { key }, "coop_data_res")
+    },
+    lobby: {
+      list: () => request("coop_lobby_list", {}, "coop_lobby_res"),
+      create: (name, max = 8) => request("coop_lobby_create", { name, max }, "coop_lobby_res"),
+      join: (lobby_id) => request("coop_lobby_join", { lobby_id }, "coop_lobby_res"),
+      rename: (lobby_id, name) => request("coop_lobby_rename", { lobby_id, name }, "coop_lobby_res"),
+      leave: (lobby_id) => request("coop_lobby_leave", { lobby_id }, "coop_lobby_res")
+    },
+    ai: {
+      models: () => request("coop_ai_models", {}, "coop_ai_res"),
+      chat: ({ model = "0.6B", prompt, system_prompt = "", prompt_prefix = "", history = [], restrictions = {} }) =>
+        request("coop_ai_chat", { model, prompt, system_prompt, prompt_prefix, history, restrictions }, "coop_ai_res")
     }
   };
 })();
@@ -319,16 +343,13 @@ window.COOP = (() => {
 
 ---
 
-## 10. Pre-Publish Checklist
+## 12. Pre-Publish Checklist
 
-Before pushing a new game folder to `https://github.com/voutebison2-ux/Games/tree/main/Games/<game_folder>/`:
-
-- [ ] Folder contains `config.json`, `icon.png`, `banner.png`, `run.bat`, and `game/index.html`.
-- [ ] `config.json` is valid JSON with `id`, `title`, `description`, `version`, `entry`, `max_players_per_server`, `creator`, `tags`, and `settings`.
-- [ ] All asset references in `game/index.html` use relative `./` paths (no `/assets/...` root paths, no external CDN URLs).
-- [ ] Game reads the CO-OP player pseudo (`?player=...` / `coop_init` / `coop_context`) and does **not** force a separate login screen.
-- [ ] Game fits `100vw x 100vh` without scrollbars and resizes smoothly.
-- [ ] `Esc` and `Tab` events are **not** blocked (`stopPropagation` is never called on them).
-- [ ] High scores are reported via `COOP.reportScore(score)` (`coop_score`).
-- [ ] If bots are declared in `config.json` `settings`, `bots_enabled`, `bot_count`, and `bot_difficulty` are respected.
-- [ ] Game is tested inside CO-OP from download → launch → gameplay → `Esc` → **Leave Game** (confirming player count returns to `0`).
+- [ ] `config.json`, `icon.png`, `banner.png`, `run.bat`, and `game/index.html` exist with relative `./` asset paths.
+- [ ] Game localizes into **`en`**, **`fr`**, and **`de`** matching CO-OP's language (`?lang=`, `coop_init.language`, `coop_lang_change`).
+- [ ] Game adapts colors/theme to CO-OP's theme (`?theme=`, `coop_init.theme`, `coop_theme_change`).
+- [ ] Player pseudo is locked to `COOP.getPlayerName()` — no separate login or nickname editing.
+- [ ] All saves/progress/stats use `COOP.data.get/set/delete` (never `localStorage` or plaintext files).
+- [ ] All lobby/server operations use `COOP.lobby.*` (no standalone server browser).
+- [ ] AI features (if used) call `COOP.ai.chat(...)` with `"0.5B"` or `"0.6B"` and appropriate `system_prompt`, `prompt_prefix`, and `restrictions`.
+- [ ] `Esc` and `Tab` events propagate freely to CO-OP (`stopPropagation` is never called).

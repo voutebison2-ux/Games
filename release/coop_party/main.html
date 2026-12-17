@@ -464,7 +464,6 @@
   const I18N = {
     en: { account: "Account", friends: "Friends", messages: "Messages", discover: "Discover", settings: "Settings", search: "Search", play: "Play", back: "Back", online: "Online Players", createLobby: "Create Lobby", joinLobby: "Join Lobby", lang: "Language", darkMode: "Dark Mode", windowMode: "Window Mode", windowed: "Windowed", fullscreen: "Fullscreen", hideTaskbar: "Hide from Taskbar", hideKey: "Hide Key (Ctrl + Key to show)", pressKey: "Press any key...", revokeTos: "Revoke Authorization", friendsDesc: "Online LAN friends appear here.", messagesDesc: "Global & direct LAN messages.", createAccDesc: "Create your unique account to continue.", uniqueName: "Unique Name", bio: "Description / Bio", saveAcc: "Save Account", createAcc: "Create Account", tosTitle: "Terms of Service", tosAccept: "Accept & Continue" },
     fr: { account: "Compte", friends: "Amis", messages: "Messages", discover: "Découvrir", settings: "Paramètres", search: "Rechercher", play: "Jouer", back: "Retour", online: "Joueurs en ligne", createLobby: "Créer un salon", joinLobby: "Rejoindre", lang: "Langue", darkMode: "Mode sombre", windowMode: "Mode fenêtre", windowed: "Fenêtré", fullscreen: "Plein écran", hideTaskbar: "Masquer de la barre", hideKey: "Touche masquer (Ctrl + Touche)", pressKey: "Appuyez sur une touche...", revokeTos: "Révoquer l'autorisation", friendsDesc: "Vos amis LAN en ligne apparaissent ici.", messagesDesc: "Messages globaux et directs sur le LAN.", createAccDesc: "Créez votre compte unique pour continuer.", uniqueName: "Nom unique", bio: "Description / Bio", saveAcc: "Enregistrer", createAcc: "Créer un compte", tosTitle: "Conditions d'utilisation", tosAccept: "Accepter et continuer" },
-    es: { account: "Cuenta", friends: "Amigos", messages: "Mensajes", discover: "Descubrir", settings: "Ajustes", search: "Buscar", play: "Jugar", back: "Volver", online: "Jugadores en línea", createLobby: "Crear sala", joinLobby: "Unirse", lang: "Idioma", darkMode: "Modo oscuro", windowMode: "Modo de ventana", windowed: "Ventana", fullscreen: "Pantalla completa", hideTaskbar: "Ocultar de la barra", hideKey: "Tecla ocultar (Ctrl + Tecla)", pressKey: "Pulsa una tecla...", revokeTos: "Revocar autorización", friendsDesc: "Tus amigos LAN en línea aparecen aquí.", messagesDesc: "Mensajes globales y directos en LAN.", createAccDesc: "Crea tu cuenta única para continuar.", uniqueName: "Nombre único", bio: "Descripción / Bio", saveAcc: "Guardar cuenta", createAcc: "Crear cuenta", tosTitle: "Términos de servicio", tosAccept: "Aceptar y continuar" },
     de: { account: "Konto", friends: "Freunde", messages: "Nachrichten", discover: "Entdecken", settings: "Einstellungen", search: "Suchen", play: "Spielen", back: "Zurück", online: "Online-Spieler", createLobby: "Lobby erstellen", joinLobby: "Beitreten", lang: "Sprache", darkMode: "Dunkelmodus", windowMode: "Fenstermodus", windowed: "Fenster", fullscreen: "Vollbild", hideTaskbar: "In Taskleiste ausblenden", hideKey: "Verstecken-Taste (Strg + Taste)", pressKey: "Taste drücken...", revokeTos: "Autorisierung widerrufen", friendsDesc: "Online-LAN-Freunde erscheinen hier.", messagesDesc: "Globale & direkte LAN-Nachrichten.", createAccDesc: "Erstelle dein eindeutiges Konto.", uniqueName: "Eindeutiger Name", bio: "Beschreibung / Bio", saveAcc: "Konto speichern", createAcc: "Konto erstellen", tosTitle: "Nutzungsbedingungen", tosAccept: "Akzeptieren & Fortfahren" }
   };
   const TOS_VERSION = "2026-12-17-v4";
@@ -507,8 +506,17 @@
   let downloadingGame = null;
   let accountError = "";
   let activeLobby = null;
+  let lobbiesList = [];
+  let selectedLobbyId = "";
   let snakeLoop = null;
   let activeGameUrl = "";
+
+  function getThemePayload() {
+    if (appSettings.dark_mode) {
+      return { mode: "dark", bg: "#121215", surface: "#2b2b33", card: "#25252b", border: "#34343c", text: "#f4f4f6", muted: "#9898a2", accent: "#0088ff" };
+    }
+    return { mode: "light", bg: "#ffffff", surface: "#ffffff", card: "#efefef", border: "#dcdce0", text: "#111111", muted: "#77777e", accent: "#0088ff" };
+  }
 
   let updateRequired = false;
   let versionInfo = { local: "1.0.0", remote: "1.0.0" };
@@ -560,11 +568,13 @@
       if (data.games) GAMES = data.games;
       if (data.settings) {
         appSettings = data.settings;
-        lang = appSettings.language || "en";
+        lang = ["en", "fr", "de"].includes(appSettings.language) ? appSettings.language : "en";
         document.body.classList.toggle("dark", !!appSettings.dark_mode);
       }
       account = data.account || null;
       onlinePlayers = data.online || [];
+      lobbiesList = Array.isArray(data.lobbies) ? data.lobbies : [];
+      if (lobbiesList.length && !selectedLobbyId) selectedLobbyId = lobbiesList[0].id;
       gameCounts = data.game_counts || {};
       downloadedGames = data.downloaded || [];
       gameSettingsMap = data.game_settings || {};
@@ -590,9 +600,14 @@
 
   async function saveSetting(patch) {
     appSettings = { ...appSettings, ...patch };
-    if ("language" in patch) lang = patch.language;
+    if ("language" in patch) lang = ["en", "fr", "de"].includes(patch.language) ? patch.language : "en";
     if ("dark_mode" in patch) document.body.classList.toggle("dark", !!patch.dark_mode);
     await api("/api/settings", patch);
+    const gf = document.getElementById("gameFrame");
+    if (gf && gf.contentWindow) {
+      if ("language" in patch) gf.contentWindow.postMessage({ type: "coop_lang_change", language: lang }, "*");
+      if ("dark_mode" in patch) gf.contentWindow.postMessage({ type: "coop_theme_change", theme: getThemePayload() }, "*");
+    }
     renderPage();
   }
 
@@ -767,7 +782,8 @@
       const g = GAMES.find(x => x.id === selectedGame) || { title: selectedGame };
       if (activeGameUrl) {
         const sep = activeGameUrl.includes("?") ? "&" : "?";
-        const frameUrl = `${activeGameUrl}${sep}player=${encodeURIComponent(account ? account.name : "Player")}&lobby=${encodeURIComponent(activeLobby || "")}`;
+        const themeMode = appSettings.dark_mode ? "dark" : "light";
+        const frameUrl = `${activeGameUrl}${sep}player=${encodeURIComponent(account ? account.name : "Player")}&lang=${encodeURIComponent(lang)}&theme=${encodeURIComponent(themeMode)}&lobby=${encodeURIComponent(activeLobby || "")}`;
         host.innerHTML = `
           <div class="game-fullscreen" style="padding:0;">
             <iframe id="gameFrame" src="${frameUrl}" onload="onGameFrameLoad(this)" sandbox="allow-scripts allow-same-origin" style="width:100%;height:100%;border:none;background:#000;"></iframe>
@@ -801,31 +817,25 @@
           </div>
         </div>`;
     } else if (currentPage === "online") {
-      if (!window._servers) {
-        window._servers = [
-          { id: "COOP-1001", name: "Main Hub", players: onlinePlayers.length, max: 8 },
-          { id: "COOP-2042", name: "Chill Lobby", players: 2, max: 8 }
-        ];
-      }
-      if (!window._selSrv) window._selSrv = window._servers[0].id;
+      if (!selectedLobbyId && lobbiesList.length) selectedLobbyId = lobbiesList[0].id;
       host.innerHTML = `
         <div class="panel">
           <h2>Servers &amp; ${t("online")} (${onlinePlayers.length})</h2>
           <div style="display:flex;flex-direction:column;gap:8px;">
-            ${window._servers.map(s => `
-              <div onclick="window._selSrv='${s.id}'; renderPage();" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:14px;background:var(--surface);border:2px solid ${window._selSrv===s.id?'#0088ff':'var(--border)'};cursor:pointer;">
+            ${lobbiesList.map(s => `
+              <div onclick="selectedLobbyId='${s.id}'; renderPage();" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:14px;background:var(--surface);border:2px solid ${selectedLobbyId===s.id?'#0088ff':'var(--border)'};cursor:pointer;">
                 <div><strong>${s.name}</strong> <span style="color:var(--muted);font-size:12px;">(${s.id})</span></div>
                 <div style="display:flex;align-items:center;gap:10px;">
-                  <span style="font-size:12px;color:var(--muted);">${s.players}/${s.max}</span>
-                  <button class="mode-btn active" onclick="event.stopPropagation(); activeLobby='${s.name} (${s.id})'; switchPage('discover');">Join</button>
+                  <span style="font-size:12px;color:var(--muted);">${s.players || 0}/${s.max || 8}</span>
+                  <button class="mode-btn active" onclick="event.stopPropagation(); joinLauncherLobby('${s.id}')">${t("joinLobby")}</button>
                 </div>
               </div>
             `).join("")}
           </div>
           <div class="row" style="margin-top:6px;">
             <input id="newSrvName" class="input-box" placeholder="Server Name (Create or Rename)" />
-            <button class="mode-btn active" onclick="const n=document.getElementById('newSrvName').value.trim()||('Server '+Math.floor(100+Math.random()*900)); const id='COOP-'+Math.floor(1000+Math.random()*9000); window._servers.push({id,name:n,players:1,max:8}); window._selSrv=id; activeLobby=n+' ('+id+')'; renderPage();">${t("createLobby")}</button>
-            <button class="mode-btn" onclick="const n=document.getElementById('newSrvName').value.trim(); const s=window._servers.find(x=>x.id===window._selSrv); if(s&&n){s.name=n; activeLobby=n+' ('+s.id+')'; renderPage();}">Rename</button>
+            <button class="mode-btn active" onclick="createLauncherLobby()">${t("createLobby")}</button>
+            <button class="mode-btn" onclick="renameLauncherLobby()">Rename</button>
           </div>
           ${activeLobby ? `<div style="padding:10px 14px;background:var(--surface);border-radius:12px;border:1px solid var(--border);font-weight:700;">Active: ${activeLobby}</div>` : ""}
           <div class="row"><button class="mode-btn" onclick="switchPage('discover')">← ${t("back")}</button></div>
@@ -874,7 +884,6 @@
             <select class="select-pill" onchange="saveSetting({language:this.value})">
               <option value="en" ${lang==="en"?"selected":""}>English</option>
               <option value="fr" ${lang==="fr"?"selected":""}>Français</option>
-              <option value="es" ${lang==="es"?"selected":""}>Español</option>
               <option value="de" ${lang==="de"?"selected":""}>Deutsch</option>
             </select>
           </div>
@@ -1023,6 +1032,42 @@
     switchPage("discover");
   }
 
+  async function createLauncherLobby() {
+    const inp = document.getElementById("newSrvName");
+    const name = inp ? inp.value.trim() : "";
+    const res = await api("/api/coop/lobby/create", { game: selectedGame || "", name });
+    if (res && res.ok) {
+      lobbiesList = res.lobbies || lobbiesList;
+      if (res.lobby) {
+        selectedLobbyId = res.lobby.id;
+        activeLobby = `${res.lobby.name} (${res.lobby.id})`;
+      }
+      renderPage();
+    }
+  }
+
+  async function joinLauncherLobby(id) {
+    const res = await api("/api/coop/lobby/join", { lobby_id: id });
+    if (res && res.ok) {
+      lobbiesList = res.lobbies || lobbiesList;
+      selectedLobbyId = id;
+      if (res.lobby) activeLobby = `${res.lobby.name} (${res.lobby.id})`;
+      switchPage("discover");
+    }
+  }
+
+  async function renameLauncherLobby() {
+    const inp = document.getElementById("newSrvName");
+    const name = inp ? inp.value.trim() : "";
+    if (!name || !selectedLobbyId) return;
+    const res = await api("/api/coop/lobby/rename", { lobby_id: selectedLobbyId, name });
+    if (res && res.ok) {
+      lobbiesList = res.lobbies || lobbiesList;
+      if (res.lobby) activeLobby = `${res.lobby.name} (${res.lobby.id})`;
+      renderPage();
+    }
+  }
+
   function onGameFrameLoad(iframe) {
     const playerName = (account && account.name) ? account.name : "Player";
     const playerObj = account ? { name: playerName, description: account.description || "", image: account.image || "" } : { name: playerName };
@@ -1030,6 +1075,8 @@
       iframe.contentWindow.postMessage({
         type: "coop_init",
         player: playerObj,
+        language: lang,
+        theme: getThemePayload(),
         lobby: activeLobby || "",
         game_settings: getGameCfg(selectedGame)
       }, "*");
@@ -1059,8 +1106,9 @@
         const fillInputs = () => {
           cd.querySelectorAll("input").forEach(inp => {
             const ph = (inp.placeholder || "").toLowerCase();
-            if ((ph.includes("name") || ph.includes("nick") || ph.includes("pseudo")) && !inp.value) {
+            if (ph.includes("name") || ph.includes("nick") || ph.includes("pseudo")) {
               inp.value = playerName;
+              inp.readOnly = true;
               inp.dispatchEvent(new Event("input", { bubbles: true }));
             }
           });
@@ -1080,6 +1128,9 @@
   window.addEventListener("message", async e => {
     const msg = e.data;
     if (!msg || typeof msg !== "object") return;
+    const reply = (type, payload) => {
+      if (e.source) e.source.postMessage({ type, reqId: msg.reqId, ...payload }, "*");
+    };
     if (msg.type === "coop_send") {
       await api("/api/coop/send", msg.payload || {});
     } else if (msg.type === "coop_score") {
@@ -1088,7 +1139,56 @@
       await leaveGame();
     } else if (msg.type === "coop_context" && e.source) {
       const playerObj = account ? { name: account.name, description: account.description || "", image: account.image || "" } : { name: "Player" };
-      e.source.postMessage({ type: "coop_context_res", account: playerObj, player: playerObj, lobby: activeLobby || "", game_settings: getGameCfg(selectedGame) }, "*");
+      e.source.postMessage({
+        type: "coop_context_res",
+        account: playerObj,
+        player: playerObj,
+        language: lang,
+        theme: getThemePayload(),
+        lobby: activeLobby || "",
+        game_settings: getGameCfg(selectedGame)
+      }, "*");
+    } else if (msg.type === "coop_data_get") {
+      reply("coop_data_res", await api("/api/coop/data/get", { game: selectedGame, key: msg.key || "" }));
+    } else if (msg.type === "coop_data_set") {
+      reply("coop_data_res", await api("/api/coop/data/set", { game: selectedGame, key: msg.key || "", value: msg.value }));
+    } else if (msg.type === "coop_data_delete") {
+      reply("coop_data_res", await api("/api/coop/data/delete", { game: selectedGame, key: msg.key || "" }));
+    } else if (msg.type === "coop_lobby_list") {
+      try {
+        const r = await fetch(`/api/coop/lobbies?game=${encodeURIComponent(selectedGame || "")}`);
+        reply("coop_lobby_res", await r.json());
+      } catch { reply("coop_lobby_res", { ok: false, lobbies: [] }); }
+    } else if (msg.type === "coop_lobby_create") {
+      const res = await api("/api/coop/lobby/create", { game: selectedGame, name: msg.name, max: msg.max });
+      if (res && res.lobbies) lobbiesList = res.lobbies;
+      reply("coop_lobby_res", res);
+    } else if (msg.type === "coop_lobby_join") {
+      const res = await api("/api/coop/lobby/join", { lobby_id: msg.lobby_id });
+      if (res && res.lobbies) lobbiesList = res.lobbies;
+      reply("coop_lobby_res", res);
+    } else if (msg.type === "coop_lobby_rename") {
+      const res = await api("/api/coop/lobby/rename", { lobby_id: msg.lobby_id, name: msg.name });
+      if (res && res.lobbies) lobbiesList = res.lobbies;
+      reply("coop_lobby_res", res);
+    } else if (msg.type === "coop_lobby_leave") {
+      const res = await api("/api/coop/lobby/leave", { lobby_id: msg.lobby_id });
+      if (res && res.lobbies) lobbiesList = res.lobbies;
+      reply("coop_lobby_res", res);
+    } else if (msg.type === "coop_ai_models") {
+      try {
+        const r = await fetch("/api/coop/ai/models");
+        reply("coop_ai_res", await r.json());
+      } catch { reply("coop_ai_res", { ok: false, models: [] }); }
+    } else if (msg.type === "coop_ai_chat") {
+      reply("coop_ai_res", await api("/api/coop/ai/chat", {
+        model: msg.model || "0.6B",
+        prompt: msg.prompt || "",
+        system_prompt: msg.system_prompt || "",
+        prompt_prefix: msg.prompt_prefix || "",
+        history: msg.history || [],
+        restrictions: msg.restrictions || {}
+      }));
     }
   });
 

@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """Standalone desktop app launcher for CO-OP (serves main.html in a native app window)."""
 
+import base64
 import ctypes
+import hashlib
+import hmac
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+import ai_service
 
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.04"
+APP_VERSION = "1.0.05"
 _APP_PROC = [None]
 _MUTEX_HANDLE = [None]
 
@@ -85,6 +92,8 @@ def _get_local_version() -> str:
         pass
     return APP_VERSION
 DATA_DIR = BASE_DIR / "data"
+GAME_DATA_DIR = DATA_DIR / "games"
+MODELS_DIR = DATA_DIR / "models"
 DOWNLOADS_DIR = BASE_DIR / "downloads"
 REPOS_FILE = BASE_DIR / "repos.json"
 ACCOUNT_FILE = DATA_DIR / "account.json"
@@ -94,10 +103,109 @@ DOWNLOADED_FILE = DATA_DIR / "downloaded.json"
 GAME_SETTINGS_FILE = DATA_DIR / "game_settings.json"
 HIGHSCORES_FILE = DATA_DIR / "highscores.json"
 ECONOMY_FILE = DATA_DIR / "economy.json"
+SERVERS_FILE = DATA_DIR / "servers.json"
+ALLOWED_LANGUAGES = ("en", "fr", "de")
 DEFAULT_SETTINGS = {"language": "en", "dark_mode": False, "window_mode": "windowed", "hide_taskbar": False, "tos_accepted": False, "tos_version": "", "hide_key": "F9", "max_downloaded_games": 5}
 ACTIVE_GAME_PLAYERS = {"poker": 0, "roulette": 0, "quickdraw": 0, "bombpass": 0, "snake": 0}
 COOP_BUS_MESSAGES = []
 _ENC_KEY = b"COOP_PARTY_2026_SECRET_KEY"
+
+
+def _sanitize_game_id(gid: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", str(gid or "").strip())
+    return cleaned or "default"
+
+
+def _save_game_data(gid: str, store: Dict[str, Any]) -> None:
+    safe_gid = _sanitize_game_id(gid)
+    GAME_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(store, separators=(",", ":")).encode("utf-8")
+    cipher = _xor_crypt(raw)
+    sig = hmac.new(_ENC_KEY, cipher, hashlib.sha256).hexdigest()
+    envelope = json.dumps({"sig": sig, "blob": base64.b64encode(cipher).decode("ascii")}).encode("utf-8")
+    (GAME_DATA_DIR / f"{safe_gid}.dat").write_bytes(envelope)
+
+
+def _load_game_data(gid: str) -> Tuple[Dict[str, Any], bool]:
+    safe_gid = _sanitize_game_id(gid)
+    path = GAME_DATA_DIR / f"{safe_gid}.dat"
+    if not path.exists():
+        return {}, False
+    try:
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+        sig = str(envelope.get("sig", ""))
+        cipher = base64.b64decode(str(envelope.get("blob", "")))
+        expected = hmac.new(_ENC_KEY, cipher, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return {}, True
+        data = json.loads(_xor_crypt(cipher).decode("utf-8"))
+        return (data if isinstance(data, dict) else {}), False
+    except Exception:
+        return {}, True
+
+
+def _get_theme_palette(dark_mode: bool) -> Dict[str, str]:
+    if dark_mode:
+        return {
+            "mode": "dark",
+            "bg": "#121215",
+            "surface": "#2b2b33",
+            "card": "#25252b",
+            "border": "#34343c",
+            "text": "#f4f4f6",
+            "muted": "#9898a2",
+            "accent": "#0088ff",
+        }
+    return {
+        "mode": "light",
+        "bg": "#ffffff",
+        "surface": "#ffffff",
+        "card": "#efefef",
+        "border": "#dcdce0",
+        "text": "#111111",
+        "muted": "#77777e",
+        "accent": "#0088ff",
+    }
+
+
+def _load_lobbies() -> List[Dict[str, Any]]:
+    data = _load_json(SERVERS_FILE, None)
+    if isinstance(data, list) and data:
+        return data
+    defaults = [
+        {"id": "COOP-1001", "game": "", "name": "Main Hub", "host": "CO-OP", "members": [], "players": 0, "max": 8},
+        {"id": "COOP-2042", "game": "", "name": "Chill Lobby", "host": "CO-OP", "members": [], "players": 0, "max": 8},
+    ]
+    _save_json(SERVERS_FILE, defaults)
+    return defaults
+
+
+def _save_lobbies(lobbies: List[Dict[str, Any]]) -> None:
+    _save_json(SERVERS_FILE, lobbies)
+
+
+def _fetch_remote_version(fallback: str) -> str:
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/voutebison2-ux/Games/contents/Latest%20Version",
+            headers={"User-Agent": "CO-OP-Platform"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as r:
+            info = json.loads(r.read().decode("utf-8"))
+            txt = base64.b64decode(info.get("content", "")).decode("utf-8").strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    try:
+        with urllib.request.urlopen("https://raw.githubusercontent.com/voutebison2-ux/Games/main/Latest%20Version", timeout=2.0) as vr:
+            v_txt = vr.read().decode("utf-8").strip()
+            if v_txt:
+                return v_txt
+    except Exception:
+        pass
+    return fallback
 
 
 def _xor_crypt(raw: bytes) -> bytes:
@@ -320,45 +428,73 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/api/coop/context":
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        if path == "/api/coop/context":
             acc = _load_json(ACCOUNT_FILE, None)
+            settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            lang = settings.get("language", "en")
+            if lang not in ALLOWED_LANGUAGES:
+                lang = "en"
             gs = _load_json(GAME_SETTINGS_FILE, {})
-            payload = {"ok": True, "account": acc, "game_settings": gs, "api_version": _get_local_version()}
+            payload = {
+                "ok": True,
+                "account": acc,
+                "player": acc,
+                "language": lang,
+                "theme": _get_theme_palette(bool(settings.get("dark_mode", False))),
+                "game_settings": gs,
+                "api_version": _get_local_version(),
+            }
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(payload).encode("utf-8"))
             return
-        if self.path == "/api/coop/messages":
+        if path == "/api/coop/lobbies":
+            gid = (qs.get("game") or [""])[0].strip()
+            lobbies = _load_lobbies()
+            if gid:
+                lobbies = [l for l in lobbies if not l.get("game") or l.get("game") == gid]
+            payload = {"ok": True, "lobbies": lobbies}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+        if path == "/api/coop/ai/models":
+            payload = ai_service.list_models(MODELS_DIR)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+        if path == "/api/coop/messages":
             payload = {"ok": True, "messages": COOP_BUS_MESSAGES[-50:]}
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(payload).encode("utf-8"))
             return
-        if self.path == "/api/state":
+        if path == "/api/state":
             acc = _load_json(ACCOUNT_FILE, None)
             settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            if settings.get("language") not in ALLOWED_LANGUAGES:
+                settings["language"] = "en"
             games = _scan_repos()
             downloaded_folders = [g.get("folder") or g["id"] for g in games if _is_game_downloaded(g.get("folder") or g["id"])]
             _save_json(DOWNLOADED_FILE, downloaded_folders)
             downloaded = [g["id"] for g in games if _is_game_downloaded(g.get("folder") or g["id"])]
             local_ver = _get_local_version()
-            remote_ver = local_ver
-            try:
-                import urllib.request
-                with urllib.request.urlopen("https://raw.githubusercontent.com/voutebison2-ux/Games/main/Latest%20Version", timeout=2.0) as vr:
-                    v_txt = vr.read().decode("utf-8").strip()
-                    if v_txt:
-                        remote_ver = v_txt
-            except Exception:
-                pass
+            remote_ver = _fetch_remote_version(local_ver)
             online = [acc["name"]] if acc and acc.get("name") else []
             payload = {
                 "account": acc,
                 "settings": settings,
                 "games": games,
                 "online": online,
+                "lobbies": _load_lobbies(),
                 "game_counts": ACTIVE_GAME_PLAYERS,
                 "downloaded": downloaded,
                 "game_settings": _load_json(GAME_SETTINGS_FILE, {}),
@@ -389,6 +525,116 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             if len(COOP_BUS_MESSAGES) > 200:
                 del COOP_BUS_MESSAGES[:-200]
             resp = {"ok": True}
+        elif self.path == "/api/coop/data/get":
+            gid = str(data.get("game", ""))
+            key = str(data.get("key", "")).strip()
+            store, tampered = _load_game_data(gid)
+            val = store.get(key) if key else store
+            resp = {"ok": True, "data": val, "tampered": tampered}
+        elif self.path == "/api/coop/data/set":
+            gid = str(data.get("game", ""))
+            key = str(data.get("key", "")).strip()
+            if not key:
+                resp = {"ok": False, "error": "Missing key"}
+            else:
+                store, _ = _load_game_data(gid)
+                store[key] = data.get("value")
+                _save_game_data(gid, store)
+                resp = {"ok": True}
+        elif self.path == "/api/coop/data/delete":
+            gid = str(data.get("game", ""))
+            key = str(data.get("key", "")).strip()
+            store, _ = _load_game_data(gid)
+            if key in store:
+                del store[key]
+                _save_game_data(gid, store)
+            resp = {"ok": True}
+        elif self.path == "/api/coop/lobby/create":
+            import random
+            acc = _load_json(ACCOUNT_FILE, {}) or {}
+            player_name = str(acc.get("name") or "Player")
+            lobbies = _load_lobbies()
+            lid = f"COOP-{random.randint(1000, 9999)}"
+            lobby = {
+                "id": lid,
+                "game": str(data.get("game", "")).strip(),
+                "name": str(data.get("name") or f"{player_name}'s Lobby").strip()[:40],
+                "host": player_name,
+                "members": [player_name],
+                "players": 1,
+                "max": max(2, min(32, int(data.get("max") or 8))),
+            }
+            lobbies.append(lobby)
+            _save_lobbies(lobbies)
+            resp = {"ok": True, "lobby": lobby, "lobbies": lobbies}
+        elif self.path == "/api/coop/lobby/join":
+            acc = _load_json(ACCOUNT_FILE, {}) or {}
+            player_name = str(acc.get("name") or "Player")
+            lid = str(data.get("lobby_id", "")).strip()
+            lobbies = _load_lobbies()
+            target = next((l for l in lobbies if l.get("id") == lid), None)
+            if not target:
+                resp = {"ok": False, "error": "Lobby not found"}
+            else:
+                members = list(target.get("members") or [])
+                if player_name not in members:
+                    if len(members) >= int(target.get("max", 8)):
+                        resp = {"ok": False, "error": "Lobby is full"}
+                    else:
+                        members.append(player_name)
+                        target["members"] = members
+                        target["players"] = len(members)
+                        _save_lobbies(lobbies)
+                        resp = {"ok": True, "lobby": target, "lobbies": lobbies}
+                else:
+                    resp = {"ok": True, "lobby": target, "lobbies": lobbies}
+        elif self.path == "/api/coop/lobby/rename":
+            lid = str(data.get("lobby_id", "")).strip()
+            new_name = str(data.get("name", "")).strip()[:40]
+            lobbies = _load_lobbies()
+            target = next((l for l in lobbies if l.get("id") == lid), None)
+            if not target or not new_name:
+                resp = {"ok": False, "error": "Invalid lobby or name"}
+            else:
+                target["name"] = new_name
+                _save_lobbies(lobbies)
+                resp = {"ok": True, "lobby": target, "lobbies": lobbies}
+        elif self.path == "/api/coop/lobby/leave":
+            acc = _load_json(ACCOUNT_FILE, {}) or {}
+            player_name = str(acc.get("name") or "Player")
+            lid = str(data.get("lobby_id", "")).strip()
+            lobbies = _load_lobbies()
+            new_lobbies = []
+            for l in lobbies:
+                if lid and l.get("id") != lid:
+                    new_lobbies.append(l)
+                    continue
+                members = [m for m in (l.get("members") or []) if m != player_name]
+                l["members"] = members
+                l["players"] = len(members)
+                if members or l.get("host") == "CO-OP":
+                    if members and l.get("host") == player_name:
+                        l["host"] = members[0]
+                    new_lobbies.append(l)
+            _save_lobbies(new_lobbies)
+            resp = {"ok": True, "lobbies": new_lobbies}
+        elif self.path == "/api/coop/ai/chat":
+            settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            lang = settings.get("language", "en")
+            if lang not in ALLOWED_LANGUAGES:
+                lang = "en"
+            restr = dict(data.get("restrictions") or {})
+            if "language" not in restr:
+                restr["language"] = lang
+            resp = ai_service.chat(
+                model_id=str(data.get("model", "0.6B")),
+                prompt=str(data.get("prompt", "")),
+                system_prompt=str(data.get("system_prompt", "")),
+                prompt_prefix=str(data.get("prompt_prefix", "")),
+                history=data.get("history"),
+                restrictions=restr,
+                models_dir=MODELS_DIR,
+            )
         elif self.path == "/api/economy":
             econ = _load_json(ECONOMY_FILE, {"balance": 100, "currency": "CO-OP Coins"})
             amt = int(data.get("amount", 0))
@@ -437,11 +683,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             import urllib.request
             import zipfile
             try:
-                remote_ver = _get_local_version()
-                with urllib.request.urlopen("https://raw.githubusercontent.com/voutebison2-ux/Games/main/Latest%20Version", timeout=5.0) as vr:
-                    v_txt = vr.read().decode("utf-8").strip()
-                    if v_txt:
-                        remote_ver = v_txt
+                remote_ver = _fetch_remote_version(_get_local_version())
                 req = urllib.request.Request("https://github.com/voutebison2-ux/Games/archive/refs/heads/main.zip", headers={"User-Agent": "CO-OP-Platform"})
                 with urllib.request.urlopen(req, timeout=20.0) as zr:
                     zbytes = zr.read()
@@ -560,6 +802,11 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
 
             acc = _load_json(ACCOUNT_FILE, {}) or {}
             player_name = str(acc.get("name") or "Player")
+            settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+            lang = settings.get("language", "en")
+            if lang not in ALLOWED_LANGUAGES:
+                lang = "en"
+            theme_pal = _get_theme_palette(bool(settings.get("dark_mode", False)))
             g_dir = DOWNLOADS_DIR / folder
             launch_url = ""
             if (g_dir / "game" / "index.html").exists():
@@ -573,6 +820,8 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                     "COOP_PLAYER_AVATAR": str(acc.get("image", "")),
                     "COOP_LOBBY_ID": chosen["id"],
                     "COOP_API_URL": "http://127.0.0.1:54549",
+                    "COOP_LANG": lang,
+                    "COOP_THEME": theme_pal["mode"],
                 }
                 subprocess.Popen(["cmd.exe", "/c", "run.bat"], cwd=str(g_dir), env=env)
 
@@ -583,6 +832,8 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                 "lobby": chosen["id"],
                 "reason": reason,
                 "launch_url": launch_url,
+                "language": lang,
+                "theme": theme_pal,
                 "player": {"name": player_name, "image": acc.get("image", ""), "description": acc.get("description", "")},
             }
         elif self.path == "/api/leave":
@@ -596,6 +847,8 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == "/api/settings":
             cur = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
             cur.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS})
+            if cur.get("language") not in ALLOWED_LANGUAGES:
+                cur["language"] = "en"
             _save_json(SETTINGS_FILE, cur)
             if "window_mode" in data or "hide_taskbar" in data:
                 _apply_window_mode(mode=data.get("window_mode"), hide_taskbar=data.get("hide_taskbar"))
