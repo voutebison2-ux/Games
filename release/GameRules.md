@@ -208,12 +208,19 @@ CO-OP provides a built-in local AI chatbot service so games can add smart NPCs, 
 *(Note: If no local Ollama / `llama_cpp` / `transformers` runtime is installed on the host PC, CO-OP's built-in fallback responder still returns a valid language-aware, restriction-filtered response so games never crash.)*
 
 ### Chat & AI Display Rules (Mandatory)
-1. **Label strictly as `AI`**: Whenever an AI response is rendered in an in-game chat or dialogue UI, its sender label **must** be simply **`AI`** (never display model names/sizes like `[0.6B]` or `[0.5B]`, backend names like `ollama`/`fallback`, debug metadata, timestamps, or raw JSON wrappers).
-2. **Answer Text Only**: Display **only** `res.reply` (the AI's clean answer text) inside the message bubble/line — strip any extra headers, model tags, or wrapper text.
-3. **Working Chat Guarantee**: Whenever a game includes a chat panel or chat input, it **must** be 100% functional end-to-end:
+1. **All Chats MUST Go Through the Launcher Chat System**: Games **must never** build standalone chat backends, custom WebSocket chat servers, or share a global chat bus across different sessions. Every player chat and AI chat message **must** go through CO-OP's session-isolated chat endpoints (`COOP.chat.send`, `COOP.chat.history`, `COOP.chat.askAI`, `COOP.chat.clear`).
+2. **Strict Session Isolation**: CO-OP scopes every chat channel strictly by `(game_id, session_id, channel)` and enforces `game_id` and `session_id` on the launcher side. Multiple running sessions or different games can **never** see each other's chat messages.
+3. **Immutable Sender Names**: Player messages are stamped server-side with the player's CO-OP profile pseudo (`COOP.getPlayerName()`); AI responses are stamped with `"AI"`.
+4. **Label AI strictly as `AI` (Answer Text Only)**: Whenever an AI response is rendered in an in-game chat or dialogue UI, its sender label **must** be simply **`AI`** (never display model names/sizes like `[0.6B]` or `[0.5B]`, backend names like `ollama`/`fallback`, debug metadata, timestamps, or raw JSON wrappers) and display **only** `res.reply`.
+5. **Working Chat Guarantee**: Whenever a game includes a chat panel or chat input, it **must** be 100% functional end-to-end:
    - Submitting via both **Enter** key and **Send** button must work.
-   - The player's own message must appear immediately labeled with `COOP.getPlayerName()`.
-   - Lobby chat messages must relay through `COOP.send(...)` / `COOP.pollMessages()`, and AI chat prompts must call `COOP.ai.chat(...)` and render the returned `AI` answer cleanly (never leave a decorative or non-functional chat box).
+   - Poll `COOP.chat.history(sinceId)` or update immediately from `COOP.chat.send(text)` / `COOP.chat.askAI(...)` so messages appear cleanly in real time (never leave a decorative or non-functional chat box).
+
+### Launcher Chat API Reference
+- **`COOP.chat.send(text, channel = "default")`** (`coop_chat_send` → `POST /api/coop/chat/send`): Sends a chat message into the current `(game, session_id, channel)`. Returns `{ ok, message: { id, sender, is_ai, text, timestamp }, session_id }`.
+- **`COOP.chat.history(sinceId = 0, channel = "default")`** (`coop_chat_history` → `POST /api/coop/chat/history`): Fetches messages with `id > sinceId` strictly for the current `(game, session_id, channel)`. Returns `{ ok, messages: [...], session_id }`.
+- **`COOP.chat.askAI({ prompt, model = "0.6B", system_prompt = "", prompt_prefix = "", restrictions = {}, channel = "default", record_user = true })`** (`coop_chat_ai` → `POST /api/coop/chat/ai`): Uses this session's prior chat history, records the player prompt + clean `"AI"` reply into the session chat, and returns `{ ok, label: "AI", reply, message, session_id }`.
+- **`COOP.chat.clear(channel = "default")`** (`coop_chat_clear` → `POST /api/coop/chat/clear`): Clears this session's chat channel.
 
 ---
 
@@ -244,6 +251,7 @@ window.COOP = (() => {
     language: ["en", "fr", "de"].includes(params.get("lang")) ? params.get("lang") : "en",
     theme: { mode: params.get("theme") === "dark" ? "dark" : "light" },
     lobby: params.get("lobby") || "",
+    session_id: params.get("session") || "",
     settings: { bots_enabled: true, bot_count: 2, bot_difficulty: "medium" },
     onReadyCbs: [],
     onLangCbs: [],
@@ -283,6 +291,7 @@ window.COOP = (() => {
       if (msg.language) state.language = msg.language;
       if (msg.theme) state.theme = msg.theme;
       if (typeof msg.lobby === "string") state.lobby = msg.lobby;
+      if (typeof msg.session_id === "string") state.session_id = msg.session_id;
       if (msg.game_settings) state.settings = { ...state.settings, ...msg.game_settings };
       if (!state.ready) {
         state.ready = true;
@@ -311,6 +320,7 @@ window.COOP = (() => {
     getLanguage: () => state.language,
     getTheme: () => state.theme,
     getLobby: () => state.lobby,
+    getSessionId: () => state.session_id,
     getSettings: () => state.settings,
     onReady: (fn) => (state.ready ? fn(state) : state.onReadyCbs.push(fn)),
     onLanguageChange: (fn) => state.onLangCbs.push(fn),
@@ -352,6 +362,13 @@ window.COOP = (() => {
       models: () => request("coop_ai_models", {}, "coop_ai_res"),
       chat: ({ model = "0.6B", prompt, system_prompt = "", prompt_prefix = "", history = [], restrictions = {} }) =>
         request("coop_ai_chat", { model, prompt, system_prompt, prompt_prefix, history, restrictions }, "coop_ai_res")
+    },
+    chat: {
+      send: (text, channel = "default") => request("coop_chat_send", { text, channel }, "coop_chat_res"),
+      history: (since_id = 0, channel = "default") => request("coop_chat_history", { since_id, channel }, "coop_chat_res"),
+      askAI: ({ prompt, model = "0.6B", system_prompt = "", prompt_prefix = "", restrictions = {}, channel = "default", record_user = true }) =>
+        request("coop_chat_ai", { prompt, model, system_prompt, prompt_prefix, restrictions, channel, record_user }, "coop_chat_res"),
+      clear: (channel = "default") => request("coop_chat_clear", { channel }, "coop_chat_res")
     }
   };
 })();
@@ -368,5 +385,5 @@ window.COOP = (() => {
 - [ ] All saves/progress/stats use `COOP.data.get/set/delete` (never `localStorage` or plaintext files).
 - [ ] All lobby/server operations use `COOP.lobby.*` (no standalone server browser).
 - [ ] AI features (if used) call `COOP.ai.chat(...)` with `"0.5B"` or `"0.6B"`, label every AI message strictly as **`AI`**, and render **only** the clean answer text (`res.reply`) with zero model/backend/debug extras.
-- [ ] If the game includes a chat UI, sending and receiving messages (player chat and/or AI chat) works completely end-to-end.
+- [ ] If the game includes a chat UI, all chat messages go through `COOP.chat.*` (`send`, `history`, `askAI`, `clear`) scoped to the current session, with Enter + Send working end-to-end.
 - [ ] `Esc` and `Tab` events propagate freely to CO-OP (`stopPropagation` is never called).

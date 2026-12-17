@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -25,7 +26,7 @@ import ai_service
 BASE_DIR = Path(__file__).resolve().parent
 HTML_PATH = BASE_DIR / "main.html"
 VERSION_FILE = BASE_DIR / "VERSION"
-APP_VERSION = "1.0.09"
+APP_VERSION = "1.0.10"
 GAME_PORT = 54550
 SESSION_TOKEN = secrets.token_hex(24)
 SHUTDOWN_TOKEN = secrets.token_hex(24)
@@ -124,12 +125,36 @@ ALLOWED_LANGUAGES = ("en", "fr", "de")
 DEFAULT_SETTINGS = {"language": "en", "dark_mode": False, "window_mode": "windowed", "hide_taskbar": False, "tos_accepted": False, "tos_version": "", "hide_key": "F9", "max_downloaded_games": 5}
 ACTIVE_GAME_PLAYERS = {"poker": 0, "roulette": 0, "quickdraw": 0, "bombpass": 0, "snake": 0}
 COOP_BUS_MESSAGES = []
+CHAT_CHANNELS: Dict[str, List[Dict[str, Any]]] = {}
+_CHAT_SEQ = [0]
+_CHAT_LOCK = threading.Lock()
 _ENC_KEY = b"COOP_PARTY_2026_SECRET_KEY"
 
 
 def _sanitize_game_id(gid: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", str(gid or "").strip())
     return cleaned or "default"
+
+
+def _chat_channel_key(game_id: str, session_id: str, channel: str = "default") -> str:
+    return f"{_sanitize_game_id(game_id)}::{_sanitize_game_id(session_id)}::{_sanitize_game_id(channel)}"
+
+
+def _append_chat_message(key: str, sender: str, text: str, is_ai: bool = False) -> Dict[str, Any]:
+    with _CHAT_LOCK:
+        _CHAT_SEQ[0] += 1
+        msg = {
+            "id": _CHAT_SEQ[0],
+            "sender": str(sender or "Player")[:40],
+            "is_ai": bool(is_ai),
+            "text": str(text or "")[:500],
+            "timestamp": int(time.time()),
+        }
+        lst = CHAT_CHANNELS.setdefault(key, [])
+        lst.append(msg)
+        if len(lst) > 200:
+            del lst[:-200]
+        return msg
 
 
 def _save_game_data(gid: str, store: Dict[str, Any]) -> None:
@@ -761,6 +786,83 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             if len(COOP_BUS_MESSAGES) > 200:
                 del COOP_BUS_MESSAGES[:-200]
             resp = {"ok": True}
+        elif path == "/api/coop/chat/send":
+            gid = str(data.get("game", "")).strip()
+            sid = str(data.get("session_id", "")).strip()
+            ch = str(data.get("channel") or "default").strip()
+            text = str(data.get("text", "")).strip()
+            if not gid or not sid or not text:
+                resp = {"ok": False, "error": "Missing game, session_id, or text"}
+            else:
+                acc = _load_json(ACCOUNT_FILE, {}) or {}
+                sender = str(acc.get("name") or "Player")
+                key = _chat_channel_key(gid, sid, ch)
+                msg = _append_chat_message(key, sender, text, is_ai=False)
+                resp = {"ok": True, "message": msg, "session_id": sid}
+        elif path == "/api/coop/chat/history":
+            gid = str(data.get("game", "")).strip()
+            sid = str(data.get("session_id", "")).strip()
+            ch = str(data.get("channel") or "default").strip()
+            since_id = int(data.get("since_id") or 0)
+            if not gid or not sid:
+                resp = {"ok": False, "error": "Missing game or session_id", "messages": []}
+            else:
+                key = _chat_channel_key(gid, sid, ch)
+                with _CHAT_LOCK:
+                    msgs = [dict(m) for m in CHAT_CHANNELS.get(key, []) if m["id"] > since_id]
+                resp = {"ok": True, "messages": msgs, "session_id": sid}
+        elif path == "/api/coop/chat/ai":
+            gid = str(data.get("game", "")).strip()
+            sid = str(data.get("session_id", "")).strip()
+            ch = str(data.get("channel") or "default").strip()
+            prompt = str(data.get("prompt", "")).strip()
+            if not gid or not sid or not prompt:
+                resp = {"ok": False, "error": "Missing game, session_id, or prompt"}
+            else:
+                key = _chat_channel_key(gid, sid, ch)
+                acc = _load_json(ACCOUNT_FILE, {}) or {}
+                player_name = str(acc.get("name") or "Player")
+                with _CHAT_LOCK:
+                    prior = list(CHAT_CHANNELS.get(key, []))[-12:]
+                history = [
+                    {"role": "assistant" if m.get("is_ai") else "user", "content": m.get("text", "")}
+                    for m in prior if m.get("text")
+                ]
+                if data.get("record_user", True):
+                    _append_chat_message(key, player_name, prompt, is_ai=False)
+                settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
+                lang = settings.get("language", "en")
+                if lang not in ALLOWED_LANGUAGES:
+                    lang = "en"
+                restr = dict(data.get("restrictions") or {})
+                if "language" not in restr:
+                    restr["language"] = lang
+                ai_res = ai_service.chat(
+                    model_id=str(data.get("model", "0.6B")),
+                    prompt=prompt,
+                    system_prompt=str(data.get("system_prompt", "")),
+                    prompt_prefix=str(data.get("prompt_prefix", "")),
+                    history=history,
+                    restrictions=restr,
+                    models_dir=MODELS_DIR,
+                )
+                ai_msg = _append_chat_message(key, "AI", ai_res.get("reply", ""), is_ai=True)
+                resp = {
+                    "ok": True,
+                    "label": "AI",
+                    "reply": ai_res.get("reply", ""),
+                    "message": ai_msg,
+                    "session_id": sid,
+                }
+        elif path == "/api/coop/chat/clear":
+            gid = str(data.get("game", "")).strip()
+            sid = str(data.get("session_id", "")).strip()
+            ch = str(data.get("channel") or "default").strip()
+            if gid and sid:
+                key = _chat_channel_key(gid, sid, ch)
+                with _CHAT_LOCK:
+                    CHAT_CHANNELS.pop(key, None)
+            resp = {"ok": True}
         elif self.path == "/api/coop/data/get":
             gid = str(data.get("game", ""))
             key = str(data.get("key", "")).strip()
@@ -1040,6 +1142,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             elif (g_dir / "index.html").exists():
                 launch_url = f"http://127.0.0.1:{GAME_PORT}/{folder}/index.html"
 
+            session_id = str(data.get("session_id") or f"{chosen['id']}-{secrets.token_hex(4)}")
             if not launch_url:
                 ACTIVE_GAME_PLAYERS[game_id] = 0
                 resp = {"ok": False, "error": "Game has no safe HTML5 entry point."}
@@ -1049,6 +1152,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                     "game": game_id,
                     "folder": folder,
                     "lobby": chosen["id"],
+                    "session_id": session_id,
                     "reason": reason,
                     "launch_url": launch_url,
                     "language": lang,

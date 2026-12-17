@@ -511,6 +511,7 @@
   let downloadingGame = null;
   let accountError = "";
   let activeLobby = null;
+  let activeSessionId = "";
   let lobbiesList = [];
   let selectedLobbyId = "";
   let snakeLoop = null;
@@ -692,6 +693,7 @@
     if (res && res.lobby) {
       activeLobby = `${res.lobby} (${res.reason})`;
     }
+    activeSessionId = (res && res.session_id) || "";
     activeGameUrl = (res && res.launch_url) || "";
     Object.keys(gameCounts).forEach(k => gameCounts[k] = 0);
     gameCounts[id] = 1;
@@ -788,7 +790,7 @@
       if (activeGameUrl) {
         const sep = activeGameUrl.includes("?") ? "&" : "?";
         const themeMode = appSettings.dark_mode ? "dark" : "light";
-        const frameUrl = `${activeGameUrl}${sep}player=${encodeURIComponent(account ? account.name : "Player")}&lang=${encodeURIComponent(lang)}&theme=${encodeURIComponent(themeMode)}&lobby=${encodeURIComponent(activeLobby || "")}`;
+        const frameUrl = `${activeGameUrl}${sep}player=${encodeURIComponent(account ? account.name : "Player")}&lang=${encodeURIComponent(lang)}&theme=${encodeURIComponent(themeMode)}&lobby=${encodeURIComponent(activeLobby || "")}&session=${encodeURIComponent(activeSessionId)}`;
         host.innerHTML = `
           <div class="game-fullscreen" style="padding:0;">
             <iframe id="gameFrame" src="${frameUrl}" onload="onGameFrameLoad(this)" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" allow="" style="width:100%;height:100%;border:none;background:#000;"></iframe>
@@ -1032,6 +1034,7 @@
     const res = await api("/api/leave", { game: selectedGame });
     gameCounts = (res && res.game_counts) ? res.game_counts : { ...gameCounts, [selectedGame]: 0 };
     activeGameUrl = "";
+    activeSessionId = "";
     escOpen = false;
     tabOpen = false;
     switchPage("discover");
@@ -1083,6 +1086,7 @@
         language: lang,
         theme: getThemePayload(),
         lobby: activeLobby || "",
+        session_id: activeSessionId,
         game_settings: getGameCfg(selectedGame)
       }, GAME_ORIGIN);
     } catch {}
@@ -1135,6 +1139,7 @@
         language: lang,
         theme: getThemePayload(),
         lobby: activeLobby || "",
+        session_id: activeSessionId,
         game_settings: getGameCfg(selectedGame)
       }, GAME_ORIGIN);
     } else if (msg.type === "coop_data_get") {
@@ -1164,6 +1169,44 @@
       const res = await api("/api/coop/lobby/leave", { lobby_id: msg.lobby_id });
       if (res && res.lobbies) lobbiesList = res.lobbies;
       reply("coop_lobby_res", res);
+    } else if (msg.type === "coop_chat_send") {
+      reply("coop_chat_res", await api("/api/coop/chat/send", {
+        game: selectedGame,
+        session_id: activeSessionId,
+        channel: msg.channel || "default",
+        text: msg.text || ""
+      }));
+    } else if (msg.type === "coop_chat_history") {
+      reply("coop_chat_res", await api("/api/coop/chat/history", {
+        game: selectedGame,
+        session_id: activeSessionId,
+        channel: msg.channel || "default",
+        since_id: Number(msg.since_id || 0)
+      }));
+    } else if (msg.type === "coop_chat_clear") {
+      reply("coop_chat_res", await api("/api/coop/chat/clear", {
+        game: selectedGame,
+        session_id: activeSessionId,
+        channel: msg.channel || "default"
+      }));
+    } else if (msg.type === "coop_chat_ai") {
+      while (_aiTimestamps.length && now - _aiTimestamps[0] > 1000) _aiTimestamps.shift();
+      if (_aiTimestamps.length >= 1) {
+        reply("coop_chat_res", { ok: false, error: "Rate limited" });
+        return;
+      }
+      _aiTimestamps.push(now);
+      reply("coop_chat_res", await api("/api/coop/chat/ai", {
+        game: selectedGame,
+        session_id: activeSessionId,
+        channel: msg.channel || "default",
+        model: msg.model || "0.6B",
+        prompt: msg.prompt || "",
+        system_prompt: msg.system_prompt || "",
+        prompt_prefix: msg.prompt_prefix || "",
+        restrictions: msg.restrictions || {},
+        record_user: msg.record_user !== false
+      }));
     } else if (msg.type === "coop_ai_models") {
       try {
         const r = await fetch("/api/coop/ai/models", { headers: { "X-COOP-Token": COOP_TOKEN } });
