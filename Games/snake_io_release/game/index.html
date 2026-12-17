@@ -104,9 +104,84 @@
         <div class="gameover-actions">
           <button id="playAgainBtn" class="btn-primary">PLAY AGAIN</button>
           <button id="backToMenuBtn" class="btn-secondary">MENU</button>
+          <button id="coopLeaveBtn" class="btn-secondary" onclick="window.COOP && window.COOP.leave()">LEAVE TO CO-OP</button>
         </div>
       </div>
     </div>
 
+    <script>
+      window.COOP = (() => {
+        const params = new URLSearchParams(window.location.search);
+        const state = {
+          player: { name: params.get("player") || "Player", description: "", image: "" },
+          lobby: params.get("lobby") || "",
+          settings: { bots_enabled: true, bot_count: 2, bot_difficulty: "medium" },
+          bestSent: 0
+        };
+
+        function applyPlayerName() {
+          const inp = document.getElementById("nicknameInput");
+          if (inp && state.player && state.player.name) {
+            inp.value = state.player.name;
+            inp.readOnly = true;
+            inp.title = "Locked to your CO-OP pseudo";
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }
+
+        window.addEventListener("message", (e) => {
+          const msg = e.data;
+          if (!msg || typeof msg !== "object") return;
+          if (msg.type === "coop_init" || msg.type === "coop_context_res") {
+            if (msg.player && msg.player.name) state.player = msg.player;
+            else if (msg.account && msg.account.name) state.player = msg.account;
+            if (typeof msg.lobby === "string") state.lobby = msg.lobby;
+            if (msg.game_settings) state.settings = { ...state.settings, ...msg.game_settings };
+            applyPlayerName();
+          }
+        });
+
+        function reportScore(val) {
+          const s = Math.floor(Number(val) || 0);
+          if (s > state.bestSent) {
+            state.bestSent = s;
+            try { window.parent.postMessage({ type: "coop_score", score: s }, "*"); } catch {}
+          }
+        }
+
+        window.addEventListener("DOMContentLoaded", () => {
+          applyPlayerName();
+          try { window.parent.postMessage({ type: "coop_context" }, "*"); } catch {}
+          ["hudLength", "goLength"].forEach((elId) => {
+            const el = document.getElementById(elId);
+            if (!el) return;
+            new MutationObserver(() => reportScore(el.textContent)).observe(el, {
+              childList: true,
+              characterData: true,
+              subtree: true
+            });
+          });
+        });
+
+        return {
+          getPlayerName: () => state.player.name || "Player",
+          getPlayer: () => state.player,
+          getLobby: () => state.lobby,
+          getSettings: () => state.settings,
+          reportScore,
+          send: (payload) => {
+            try {
+              window.parent.postMessage({
+                type: "coop_send",
+                payload: { game: "snake_io", lobby: state.lobby, sender: state.player.name, ...payload }
+              }, "*");
+            } catch {}
+          },
+          leave: () => {
+            try { window.parent.postMessage({ type: "coop_leave" }, "*"); } catch {}
+          }
+        };
+      })();
+    </script>
   </body>
 </html>

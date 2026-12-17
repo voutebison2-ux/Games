@@ -134,6 +134,13 @@ def _scan_repos():
             })
     return results
 
+
+def _is_game_downloaded(folder: str) -> bool:
+    if not folder:
+        return False
+    g_dir = DOWNLOADS_DIR / folder
+    return (g_dir / "game" / "index.html").exists() or (g_dir / "index.html").exists() or (g_dir / "run.bat").exists()
+
 GWL_EXSTYLE = -20
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_TOOLWINDOW = 0x00000080
@@ -276,7 +283,10 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
         if self.path == "/api/state":
             acc = _load_json(ACCOUNT_FILE, None)
             settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
-            downloaded = _load_json(DOWNLOADED_FILE, [])
+            games = _scan_repos()
+            downloaded_folders = [g.get("folder") or g["id"] for g in games if _is_game_downloaded(g.get("folder") or g["id"])]
+            _save_json(DOWNLOADED_FILE, downloaded_folders)
+            downloaded = [g["id"] for g in games if _is_game_downloaded(g.get("folder") or g["id"])]
             local_ver = _get_local_version()
             remote_ver = local_ver
             try:
@@ -291,7 +301,7 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             payload = {
                 "account": acc,
                 "settings": settings,
-                "games": _scan_repos(),
+                "games": games,
                 "online": online,
                 "game_counts": ACTIVE_GAME_PLAYERS,
                 "downloaded": downloaded,
@@ -413,47 +423,53 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             folder = str(data.get("folder") or game_id)
             settings = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
             max_dl = max(1, int(settings.get("max_downloaded_games", 5)))
-            downloaded = _load_json(DOWNLOADED_FILE, [])
+            dl_folders = [f for f in _load_json(DOWNLOADED_FILE, []) if _is_game_downloaded(f)]
             g_dir = DOWNLOADS_DIR / folder
-            has_playable = (g_dir / "game" / "index.html").exists() or (g_dir / "index.html").exists() or (g_dir / "run.bat").exists()
-            if game_id and (game_id not in downloaded or not has_playable):
-                if game_id not in downloaded:
-                    while len(downloaded) >= max_dl:
-                        oldest = downloaded.pop(0)
-                        old_dir = DOWNLOADS_DIR / oldest
-                        if old_dir.exists():
-                            shutil.rmtree(old_dir, ignore_errors=True)
+            if not _is_game_downloaded(folder):
+                while len(dl_folders) >= max_dl:
+                    oldest = dl_folders.pop(0)
+                    old_dir = DOWNLOADS_DIR / oldest
+                    if old_dir.exists():
+                        shutil.rmtree(old_dir, ignore_errors=True)
                 g_dir.mkdir(parents=True, exist_ok=True)
                 repo = str(data.get("repo", "voutebison2-ux/Games"))
-                repo_name = repo.split("/")[-1]
-                prefix = f"{repo_name}-main/Games/{folder}/"
-                zip_url = f"https://github.com/{repo}/archive/refs/heads/main.zip"
-                try:
-                    req = urllib.request.Request(zip_url, headers={"User-Agent": "CO-OP-Platform"})
-                    with urllib.request.urlopen(req, timeout=20.0) as zr:
-                        zbytes = zr.read()
-                    with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
-                        for member in zf.infolist():
-                            if member.is_dir() or not member.filename.startswith(prefix):
-                                continue
-                            rel = member.filename[len(prefix):]
-                            if not rel:
-                                continue
-                            dest = g_dir / rel
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            dest.write_bytes(zf.read(member.filename))
-                except Exception:
-                    base_raw = f"https://raw.githubusercontent.com/{repo}/main/Games/{folder}"
-                    for fname in ("config.json", "icon.png", "banner.png", "run.bat"):
-                        try:
-                            with urllib.request.urlopen(f"{base_raw}/{fname}", timeout=3.0) as r:
-                                (g_dir / fname).write_bytes(r.read())
-                        except Exception:
-                            pass
-                if game_id not in downloaded:
-                    downloaded.append(game_id)
-                _save_json(DOWNLOADED_FILE, downloaded)
-            resp = {"ok": True, "downloaded": downloaded}
+                extracted = False
+                for branch in ("main", "master"):
+                    zip_url = f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
+                    try:
+                        req = urllib.request.Request(zip_url, headers={"User-Agent": "CO-OP-Platform"})
+                        with urllib.request.urlopen(req, timeout=20.0) as zr:
+                            zbytes = zr.read()
+                        with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                            names = zf.namelist()
+                            top = names[0].split("/")[0] if names else ""
+                            prefix = f"{top}/Games/{folder}/" if top else f"Games/{folder}/"
+                            for member in zf.infolist():
+                                if member.is_dir() or not member.filename.startswith(prefix):
+                                    continue
+                                rel = member.filename[len(prefix):]
+                                if not rel:
+                                    continue
+                                dest = g_dir / rel
+                                dest.parent.mkdir(parents=True, exist_ok=True)
+                                dest.write_bytes(zf.read(member.filename))
+                        if _is_game_downloaded(folder):
+                            extracted = True
+                            break
+                    except Exception:
+                        continue
+                if not extracted or not _is_game_downloaded(folder):
+                    resp = {"ok": False, "error": "Failed to download game files."}
+                else:
+                    if folder not in dl_folders:
+                        dl_folders.append(folder)
+                    _save_json(DOWNLOADED_FILE, dl_folders)
+                    resp = {"ok": True, "downloaded": [game_id], "folder": folder}
+            else:
+                if folder not in dl_folders:
+                    dl_folders.append(folder)
+                _save_json(DOWNLOADED_FILE, dl_folders)
+                resp = {"ok": True, "downloaded": [game_id], "folder": folder}
         elif self.path == "/api/launch":
             game_id = str(data.get("game", ""))
             folder = str(data.get("folder") or game_id)
@@ -475,6 +491,8 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
                 chosen = {"id": f"COOP-{random.randint(1000, 9999)}", "game": game_id, "players": 1, "max": 8}
                 reason = "Created new server"
 
+            acc = _load_json(ACCOUNT_FILE, {}) or {}
+            player_name = str(acc.get("name") or "Player")
             g_dir = DOWNLOADS_DIR / folder
             launch_url = ""
             if (g_dir / "game" / "index.html").exists():
@@ -482,9 +500,32 @@ class AppHandler(http.server.SimpleHTTPRequestHandler):
             elif (g_dir / "index.html").exists():
                 launch_url = f"/downloads/{folder}/index.html"
             elif (g_dir / "run.bat").exists():
-                subprocess.Popen(["cmd.exe", "/c", "run.bat"], cwd=str(g_dir))
+                env = {
+                    **os.environ,
+                    "COOP_PLAYER_NAME": player_name,
+                    "COOP_PLAYER_AVATAR": str(acc.get("image", "")),
+                    "COOP_LOBBY_ID": chosen["id"],
+                    "COOP_API_URL": "http://127.0.0.1:54549",
+                }
+                subprocess.Popen(["cmd.exe", "/c", "run.bat"], cwd=str(g_dir), env=env)
 
-            resp = {"ok": True, "game": game_id, "folder": folder, "lobby": chosen["id"], "reason": reason, "launch_url": launch_url}
+            resp = {
+                "ok": True,
+                "game": game_id,
+                "folder": folder,
+                "lobby": chosen["id"],
+                "reason": reason,
+                "launch_url": launch_url,
+                "player": {"name": player_name, "image": acc.get("image", ""), "description": acc.get("description", "")},
+            }
+        elif self.path == "/api/leave":
+            game_id = str(data.get("game", "")).strip()
+            if game_id:
+                ACTIVE_GAME_PLAYERS[game_id] = max(0, ACTIVE_GAME_PLAYERS.get(game_id, 0) - 1)
+            else:
+                for k in ACTIVE_GAME_PLAYERS:
+                    ACTIVE_GAME_PLAYERS[k] = 0
+            resp = {"ok": True, "game_counts": ACTIVE_GAME_PLAYERS}
         elif self.path == "/api/settings":
             cur = {**DEFAULT_SETTINGS, **_load_json(SETTINGS_FILE, {})}
             cur.update({k: v for k, v in data.items() if k in DEFAULT_SETTINGS})

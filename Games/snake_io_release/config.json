@@ -2,9 +2,10 @@
   "id": "snake_io",
   "title": "Snake.io",
   "description": "Full 1-to-1 Snake.io arcade arena with AI bots, skins, boost, leaderboard, crown, and minimap.",
-  "version": "1.0.0",
-  "entry": "run.bat",
+  "version": "1.0.1",
+  "entry": "game/index.html",
   "max_players_per_server": 10,
   "creator": "CO-OP",
-  "tags": ["arcade", "snake", "bots"]
+  "tags": ["arcade", "snake", "bots"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
 }
