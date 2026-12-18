@@ -1,0 +1,11 @@
+{
+  "id": "neo_vice_2099",
+  "title": "Neo Vice 2099",
+  "description": "3D cyberpunk open-world action and driving game with animated 3D characters, 21 PBR textures, 6-weapon arsenal & black market, heavy vehicle drift physics, NCPD flying EVs & MaxTac raids, EN/FR/DE sync, theme sync, encrypted saves, lobbies, and session AI street chat.",
+  "version": "1.0.0",
+  "entry": "game/index.html",
+  "max_players_per_server": 8,
+  "creator": "Otis",
+  "tags": ["open-world", "cyberpunk", "driving", "action", "3d", "bots"],
+  "settings": ["bots_enabled", "bot_count", "bot_difficulty"]
+}

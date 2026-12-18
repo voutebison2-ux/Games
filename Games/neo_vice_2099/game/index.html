@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NEO VICE 2099</title>
+<style>
+  :root {
+    --coop-bg: #121215;
+    --coop-surface: #2b2b33;
+    --coop-card: #25252b;
+    --coop-border: #34343c;
+    --coop-text: #f4f4f6;
+    --coop-muted: #9898a2;
+    --coop-accent: #0088ff;
+    --panel-bg: rgba(18, 18, 28, 0.84);
+    --panel-border: rgba(0, 210, 255, 0.55);
+    --btn-bg: rgba(24, 48, 76, 0.92);
+    --btn-hover: rgba(34, 88, 134, 0.96);
+    --btn-text: #f4f8ff;
+    --input-bg: rgba(8, 10, 18, 0.78);
+    --start-bg: radial-gradient(circle at 50% 35%, rgba(72, 16, 102, 0.86), rgba(10, 10, 18, 0.96));
+    --slot-bg: rgba(14, 16, 28, 0.82);
+  }
+  body.coop-light {
+    --panel-bg: rgba(248, 249, 252, 0.92);
+    --panel-border: rgba(0, 136, 255, 0.55);
+    --btn-bg: #e7eef8;
+    --btn-hover: #d4e4f7;
+    --btn-text: #111827;
+    --input-bg: #ffffff;
+    --start-bg: radial-gradient(circle at 50% 35%, rgba(226, 236, 252, 0.94), rgba(244, 245, 248, 0.98));
+    --slot-bg: rgba(244, 246, 252, 0.92);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--coop-bg); font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: var(--coop-text);
+  }
+  canvas#game-canvas { display: block; width: 100vw; height: 100vh; }
+
+  .hud-panel {
+    background: var(--panel-bg);
+    border: 1.5px solid var(--panel-border);
+    border-radius: 10px;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+    color: var(--coop-text);
+  }
+  #top-left { position: fixed; top: 12px; left: 14px; pointer-events: none; z-index: 10; max-width: 68vw; }
+  #controls-bar {
+    font-size: 11.5px; color: var(--coop-text);
+    background: var(--panel-bg); border: 1px solid var(--coop-border);
+    padding: 5px 10px; border-radius: 7px; display: inline-block;
+  }
+  #status-row { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill {
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    background: var(--panel-bg); border: 1px solid var(--coop-border); color: var(--coop-text);
+    pointer-events: auto;
+  }
+  .pill-btn { cursor: pointer; transition: 0.12s; }
+  .pill-btn:hover { border-color: var(--coop-accent); transform: translateY(-1px); }
+
+  #top-right { position: fixed; top: 12px; right: 14px; width: 264px; padding: 10px 14px; pointer-events: none; z-index: 10; }
+  #player-badge { font-size: 12px; font-weight: 800; color: var(--coop-accent); letter-spacing: 0.4px; }
+  #stars { text-align: right; font-size: 19px; letter-spacing: 2px; color: var(--coop-muted); }
+  .tr-row { display: flex; justify-content: space-between; align-items: baseline; margin-top: 2px; gap: 8px; }
+  #clock { font-size: 13px; color: var(--coop-muted); font-weight: 700; }
+  #cash { font-size: 22px; color: #16c768; font-weight: 800; }
+  #score-line { font-size: 11.5px; color: var(--coop-muted); font-weight: 700; }
+  #weapon-readout { text-align: right; font-size: 12.5px; color: #f5b82e; font-weight: 700; margin: 3px 0 5px; }
+  body.coop-light #weapon-readout { color: #b46900; }
+  .bar-bg { width: 100%; height: 9px; background: rgba(128,128,145,0.22); border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar-fill { height: 100%; transition: width 0.1s; }
+  #hp-fill { background: linear-gradient(90deg, #16c768, #4af28a); width: 100%; }
+  #ap-fill { background: linear-gradient(90deg, #0088ff, #38d6ff); width: 75%; }
+
+  #minimap-wrap {
+    position: fixed; bottom: 16px; left: 16px; width: 188px; height: 188px;
+    border: 2px solid var(--coop-accent); border-radius: 10px; overflow: hidden;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); z-index: 10; background: #070d16;
+  }
+  #minimap { width: 100%; height: 100%; display: block; }
+
+  #car-hud { position: fixed; bottom: 16px; right: 16px; width: 256px; padding: 10px 14px; border-color: rgba(255, 42, 148, 0.72); display: none; z-index: 10; }
+  #car-name { font-size: 13px; color: var(--coop-accent); font-weight: 800; letter-spacing: 0.6px; }
+  #car-badge { font-size: 11px; color: #f5b82e; font-weight: 700; }
+  #car-speed { font-size: 28px; font-weight: 800; color: var(--coop-text); }
+  #car-gear { font-size: 20px; font-weight: 800; color: #ff2e8a; }
+  #nitro-fill { background: linear-gradient(90deg, #0088ff, #38ecff); width: 100%; }
+  #veh-hp-fill { background: linear-gradient(90deg, #16c768, #5cf59a); width: 100%; }
+
+  #hotbar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; z-index: 10; }
+  .slot {
+    padding: 6px 10px; border-radius: 7px; background: var(--slot-bg);
+    border: 1.5px solid var(--coop-border); font-size: 11.5px; font-weight: 700;
+    text-align: center; min-width: 78px; color: var(--coop-text);
+  }
+  .slot.active { border-color: var(--coop-accent); box-shadow: 0 0 12px rgba(0, 136, 255, 0.35); }
+
+  #prompt {
+    position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%);
+    font-size: 15px; font-weight: 700; color: #ffd83a; z-index: 12; display: none;
+    padding: 6px 14px; border-radius: 7px; background: var(--panel-bg);
+    border: 1.5px solid var(--coop-accent);
+  }
+  body.coop-light #prompt { color: #005bb5; }
+
+  #banner { position: fixed; top: 17%; left: 50%; transform: translateX(-50%); text-align: center; pointer-events: none; z-index: 15; opacity: 0; transition: opacity 0.25s; }
+  #banner-title { font-size: 34px; font-weight: 900; letter-spacing: 2px; text-shadow: 0 2px 14px rgba(0,0,0,0.85); }
+  #banner-sub { font-size: 15px; color: #f4f8ff; text-shadow: 0 2px 6px #000; margin-top: 2px; }
+
+  #dispatch { position: fixed; top: 54px; left: 50%; transform: translateX(-50%); padding: 7px 16px; font-size: 12.5px; font-weight: 700; color: var(--coop-accent); border-color: var(--coop-accent); display: none; z-index: 14; }
+  #hit-vignette { position: fixed; inset: 0; pointer-events: none; z-index: 13; background: radial-gradient(circle, transparent 52%, rgba(255, 20, 45, 0.72) 100%); opacity: 0; transition: opacity 0.14s; }
+  #maxtac-alert { position: fixed; top: 92px; left: 50%; transform: translateX(-50%); padding: 6px 18px; border: 2px solid #00e5ff; background: rgba(4, 18, 28, 0.92); color: #00f5ff; font-weight: 900; font-size: 13px; letter-spacing: 1.5px; border-radius: 7px; display: none; z-index: 16; }
+
+  #crosshair { position: fixed; top: 50%; left: 50%; width: 26px; height: 26px; transform: translate(-50%, -50%); pointer-events: none; z-index: 11; display: none; }
+  #crosshair::before, #crosshair::after { content: ''; position: absolute; background: rgba(255,255,255,0.92); }
+  #crosshair::before { left: 12px; top: 2px; width: 2px; height: 22px; }
+  #crosshair::after { top: 12px; left: 2px; height: 2px; width: 22px; }
+  #hitmarker { position: fixed; top: 50%; left: 50%; width: 24px; height: 24px; transform: translate(-50%, -50%) rotate(45deg); pointer-events: none; z-index: 12; display: none; }
+  #hitmarker::before, #hitmarker::after { content: ''; position: absolute; background: #ffdf36; }
+  #hitmarker::before { left: 11px; top: 0; width: 2.5px; height: 24px; }
+  #hitmarker::after { top: 11px; left: 0; height: 2.5px; width: 24px; }
+
+  #reload-wrap { position: fixed; top: calc(50% + 24px); left: 50%; transform: translateX(-50%); width: 88px; height: 7px; background: rgba(0,0,0,0.68); border-radius: 4px; overflow: hidden; display: none; z-index: 12; }
+  #reload-fill { width: 0%; height: 100%; background: #ffcf33; }
+
+  /* Buttons */
+  .btn {
+    background: var(--btn-bg); border: 1px solid var(--coop-accent); color: var(--btn-text);
+    padding: 7px 11px; border-radius: 7px; font-size: 12px; font-weight: 700;
+    cursor: pointer; transition: 0.12s;
+  }
+  .btn:hover { background: var(--btn-hover); transform: translateY(-1px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+  .btn-pink { border-color: #ff2f92; background: rgba(152, 24, 92, 0.88); color: #fff; }
+  .btn-pink:hover { background: rgba(190, 32, 114, 0.96); }
+  .btn-muted { border-color: var(--coop-border); background: var(--coop-card); color: var(--coop-text); }
+
+  /* Session-Isolated CO-OP Chat & AI NPC Modal */
+  #npc-chat { position: fixed; bottom: 76px; left: 50%; transform: translateX(-50%); width: 560px; max-width: 94vw; padding: 14px; display: none; z-index: 25; }
+  #npc-chat-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  #npc-chat-title { font-size: 14px; font-weight: 800; color: var(--coop-accent); }
+  #npc-chat-log {
+    height: 150px; overflow-y: auto; border: 1px solid var(--coop-border);
+    background: var(--input-bg); border-radius: 7px; padding: 8px 10px;
+    margin-bottom: 8px; font-size: 13px; line-height: 1.45; user-select: text;
+  }
+  .chat-msg { margin-bottom: 5px; word-break: break-word; }
+  .chat-sender { font-weight: 800; margin-right: 6px; color: var(--coop-accent); }
+  .chat-sender.ai-label { color: #ff2f92; }
+  .chat-input-row { display: flex; gap: 6px; }
+  #npc-chat-input {
+    flex: 1; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--coop-accent);
+    background: var(--input-bg); color: var(--coop-text); font-size: 13px; outline: none;
+    user-select: text;
+  }
+  .npc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* Inventory & Black Market Modal */
+  #inv-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 720px; max-width: 94vw; padding: 18px; border-color: #ff2e93; display: none; z-index: 30; }
+  .inv-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 10px; }
+  .inv-list { display: flex; flex-direction: column; gap: 7px; }
+  .inv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--coop-card); border: 1px solid var(--coop-border); padding: 7px 10px; border-radius: 7px; font-size: 12.5px; }
+
+  /* City Controls Modal (Bound to [P], NOT Escape!) */
+  #city-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 460px; max-width: 92vw; padding: 20px; display: none; z-index: 35; text-align: center; }
+  #city-modal h2 { color: var(--coop-accent); margin-bottom: 8px; letter-spacing: 1.5px; font-size: 18px; }
+  .tod-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
+
+  /* CO-OP Lobby Modal */
+  #lobby-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 520px; max-width: 94vw; padding: 18px; display: none; z-index: 40; }
+  #lobby-modal h3 { color: var(--coop-accent); margin-bottom: 8px; font-size: 16px; }
+  .lobby-bar { display: flex; gap: 6px; margin-bottom: 10px; }
+  #lobby-name-input {
+    flex: 1; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--coop-border);
+    background: var(--input-bg); color: var(--coop-text); font-size: 13px; outline: none; user-select: text;
+  }
+  #lobby-list { max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+  .lobby-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 7px; background: var(--coop-card); border: 1px solid var(--coop-border); font-size: 12.5px; }
+
+  /* Start Title Overlay */
+  #start-screen {
+    position: fixed; inset: 0; z-index: 50;
+    background: var(--start-bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px;
+  }
+  #start-screen h1 { font-size: clamp(40px, 6.5vw, 76px); font-weight: 900; letter-spacing: 5px; color: #ff2b8a; text-shadow: 0 0 24px rgba(255,43,138,0.55); }
+  #start-screen p.sub { font-size: 15px; color: var(--coop-accent); letter-spacing: 2px; margin: 8px 0 10px; font-weight: 800; }
+  #start-player-pill { margin-bottom: 18px; font-size: 13px; font-weight: 700; color: var(--coop-text); padding: 5px 14px; border-radius: 999px; background: var(--coop-card); border: 1px solid var(--coop-border); }
+  .start-btns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  #start-btn { font-size: 18px; padding: 13px 38px; border-radius: 10px; border: 2px solid var(--coop-accent); background: linear-gradient(90deg, #0088ff, #ff2a85); color: #fff; font-weight: 900; cursor: pointer; letter-spacing: 2px; box-shadow: 0 0 22px rgba(0,136,255,0.4); }
+  #start-btn:hover { transform: scale(1.03); }
+  #load-status { margin-top: 12px; font-size: 12.5px; color: var(--coop-muted); }
+  .feature-box { margin-top: 18px; max-width: 700px; padding: 14px 18px; font-size: 12.5px; line-height: 1.65; }
+
+  /* Floating 3D NPC Speech Overlay */
+  #npc-bubbles { position: fixed; inset: 0; pointer-events: none; z-index: 9; overflow: hidden; }
+  .bubble { position: absolute; transform: translate(-50%, -100%); background: var(--panel-bg); border: 1px solid var(--coop-accent); border-radius: 8px; padding: 4px 9px; font-size: 12px; color: var(--coop-text); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .bubble .bname { color: #ff2f92; font-weight: 800; margin-right: 4px; }
+</style>
+</head>
+<body>
+<canvas id="game-canvas"></canvas>
+<div id="npc-bubbles"></div>
+
+<div id="top-left">
+  <div id="controls-bar"></div>
+  <div id="status-row">
+    <span id="fps-pill" class="pill">FPS: 60</span>
+    <span id="lobby-pill" class="pill pill-btn">Lobby: Solo</span>
+    <button id="btn-open-chat" class="pill pill-btn" type="button"></button>
+    <button id="btn-open-city" class="pill pill-btn" type="button"></button>
+  </div>
+</div>
+<div id="hit-vignette"></div>
+<div id="maxtac-alert"></div>
+
+<div id="top-right" class="hud-panel">
+  <div class="tr-row">
+    <span id="player-badge">Player</span>
+    <span id="stars">☆ ☆ ☆ ☆ ☆</span>
+  </div>
+  <div class="tr-row"><span id="clock">21:36</span><span id="cash">$1000</span></div>
+  <div class="tr-row"><span id="score-line">Score: 0</span><span id="weapon-readout">9mm | 12 / 72</span></div>
+  <div class="bar-bg"><div id="hp-fill" class="bar-fill"></div></div>
+  <div class="bar-bg"><div id="ap-fill" class="bar-fill"></div></div>
+</div>
+
+<div id="dispatch" class="hud-panel"></div>
+
+<div id="minimap-wrap"><canvas id="minimap" width="188" height="188"></canvas></div>
+
+<div id="car-hud" class="hud-panel">
+  <div class="tr-row"><span id="car-name">CYBER VELOCE GT</span><span id="car-badge"></span></div>
+  <div class="tr-row"><span id="car-speed">0 KM/H</span><span id="car-gear">G1</span></div>
+  <div id="lbl-nitro" style="font-size:10px;color:var(--coop-accent);margin-top:4px;font-weight:700;">NITRO</div>
+  <div class="bar-bg"><div id="nitro-fill" class="bar-fill"></div></div>
+  <div id="lbl-chassis" style="font-size:10px;color:var(--coop-muted);margin-top:4px;font-weight:700;">CHASSIS</div>
+  <div class="bar-bg"><div id="veh-hp-fill" class="bar-fill"></div></div>
+</div>
+
+<div id="hotbar">
+  <div class="slot" data-w="0"></div>
+  <div class="slot active" data-w="1"></div>
+  <div class="slot" data-w="2"></div>
+  <div class="slot" data-w="3"></div>
+  <div class="slot" data-w="4"></div>
+  <div class="slot" data-w="5"></div>
+</div>
+
+<div id="prompt"></div>
+<div id="crosshair"></div>
+<div id="hitmarker"></div>
+<div id="reload-wrap"><div id="reload-fill"></div></div>
+<div id="banner"><div id="banner-title"></div><div id="banner-sub"></div></div>
+
+<div id="npc-chat" class="hud-panel">
+  <div id="npc-chat-header">
+    <span id="npc-chat-title"></span>
+    <div style="display:flex;gap:6px;">
+      <button class="btn btn-muted" id="npc-chat-clear" type="button"></button>
+      <button class="btn btn-muted" id="npc-chat-close" type="button"></button>
+    </div>
+  </div>
+  <div id="npc-chat-log"></div>
+  <div class="chat-input-row">
+    <input id="npc-chat-input" type="text" autocomplete="off" />
+    <button class="btn" id="npc-chat-send" type="button"></button>
+  </div>
+  <div class="npc-actions" id="npc-quick-actions">
+    <button class="btn" data-act="greet" type="button"></button>
+    <button class="btn" data-act="recruit" type="button"></button>
+    <button class="btn" data-act="dance" type="button"></button>
+    <button class="btn" data-act="trade" type="button"></button>
+    <button class="btn btn-pink" data-act="rob" type="button"></button>
+  </div>
+</div>
+
+<div id="inv-modal" class="hud-panel">
+  <div class="tr-row">
+    <h3 id="inv-title" style="color:var(--coop-accent);letter-spacing:1px;"></h3>
+    <span id="inv-cash" style="color:#16c768;font-weight:800;font-size:18px;">$1000</span>
+  </div>
+  <div class="inv-cols">
+    <div>
+      <div id="inv-arsenal-hdr" style="font-size:12px;color:#f5b82e;margin-bottom:6px;font-weight:700;"></div>
+      <div id="inv-weapons" class="inv-list"></div>
+    </div>
+    <div>
+      <div id="inv-supplies-hdr" style="font-size:12px;color:#ff2f92;margin-bottom:6px;font-weight:700;"></div>
+      <div id="inv-items" class="inv-list"></div>
+    </div>
+  </div>
+  <div style="text-align:center;margin-top:14px;"><button class="btn" id="inv-close" type="button"></button></div>
+</div>
+
+<div id="city-modal" class="hud-panel">
+  <h2 id="city-modal-title"></h2>
+  <div id="city-tod-lbl" style="font-size:12px;color:var(--coop-muted);margin-bottom:8px;"></div>
+  <div class="tod-row">
+    <button class="btn" data-tod="6.2" id="tod-dawn" type="button"></button>
+    <button class="btn" data-tod="12.5" id="tod-noon" type="button"></button>
+    <button class="btn" data-tod="18.2" id="tod-sunset" type="button"></button>
+    <button class="btn" data-tod="22.5" id="tod-night" type="button"></button>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+    <button class="btn" id="btn-resume" type="button"></button>
+    <button class="btn" id="btn-spawn-car" type="button"></button>
+    <button class="btn btn-pink" id="btn-trigger-maxtac" type="button"></button>
+    <button class="btn" id="btn-city-lobby" type="button"></button>
+    <button class="btn btn-muted" id="btn-leave-game" type="button"></button>
+  </div>
+</div>
+
+<div id="lobby-modal" class="hud-panel">
+  <div class="tr-row" style="margin-bottom:8px;">
+    <h3 id="lobby-modal-title"></h3>
+    <button class="btn btn-muted" id="lobby-close" type="button"></button>
+  </div>
+  <div id="lobby-active-info" style="font-size:12.5px;color:var(--coop-muted);margin-bottom:8px;"></div>
+  <div class="lobby-bar">
+    <input id="lobby-name-input" type="text" maxlength="40" autocomplete="off" />
+    <button class="btn" id="lobby-create-btn" type="button"></button>
+    <button class="btn btn-muted" id="lobby-refresh-btn" type="button"></button>
+  </div>
+  <div id="lobby-list"></div>
+  <div style="display:flex;gap:6px;justify-content:flex-end;">
+    <button class="btn btn-muted" id="lobby-rename-btn" type="button" style="display:none;"></button>
+    <button class="btn btn-pink" id="lobby-leave-btn" type="button" style="display:none;"></button>
+  </div>
+</div>
+
+<div id="start-screen">
+  <h1>NEO VICE 2099</h1>
+  <p class="sub" id="start-sub"></p>
+  <div id="start-player-pill"></div>
+  <div class="start-btns">
+    <button id="start-btn" type="button"></button>
+    <button id="start-lobby-btn" class="btn" style="font-size:15px;padding:13px 22px;" type="button"></button>
+  </div>
+  <div id="load-status"></div>
+  <div class="hud-panel feature-box" id="start-features"></div>
+</div>
+
+<script src="./assets/coop-sdk.js"></script>
+<script type="module" src="./assets/game.js"></script>
+</body>
+</html>
